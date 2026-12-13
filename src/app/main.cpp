@@ -58,7 +58,7 @@ int main(int argc, char **argv)
     QCommandLineOption noPreviewOpt(QStringLiteral("no-preview"), QStringLiteral("Start with the preview off."));
     QCommandLineOption quitOpt(QStringLiteral("quit-after"), QStringLiteral("Quit after this long (ms)."), QStringLiteral("ms"));
     QCommandLineOption stallOpt(QStringLiteral("watch-stalls"),
-                                QStringLiteral("Report UI-thread stalls longer than 50 ms on stderr."));
+                                QStringLiteral("Report UI-thread stalls longer than 60 ms on stderr."));
     QCommandLineOption settingsOpt(QStringLiteral("settings"), QStringLiteral("Settings file to use."), QStringLiteral("path"));
     cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt, stallOpt});
     cli.process(app);
@@ -205,6 +205,7 @@ int main(int argc, char **argv)
     preview->setActive(false);
     const bool stopped = client.shutdown(1500);
     settings->sync();
+    if (lock) lock->unlock();
     std::fflush(stdout);
     std::fflush(stderr);
     if (!fake || !stopped) {
