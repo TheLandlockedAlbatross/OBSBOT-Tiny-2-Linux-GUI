@@ -27,8 +27,9 @@ public:
     MainWindow(obsbot::CameraClient *client, PreviewSource *preview, QSettings *settings, QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    // Which way positive yaw turns the picture when the preview is NOT mirrored.
-    // Set from a test against the real camera; see README.
+    // Positive yaw turns the camera toward the LEFT of the unmirrored picture
+    // (checked against a real Tiny 2), so "right" on screen is negative yaw
+    // unless the preview is mirrored.
     static constexpr int kYawSignUnmirrored = -1;
     static constexpr int kNarrowWidth = 900;
 

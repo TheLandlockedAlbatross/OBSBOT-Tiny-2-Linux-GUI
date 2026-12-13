@@ -18,6 +18,7 @@ public:
         int detectDelayMs = 0;   // a plugged camera becomes visible after this long
         bool plugged = true;
         bool reportsFov = false; // like the Tiny 2, which does not report FOV
+        bool personInView = true; // without one, single-person modes fall back to Off
     };
 
     FakeBackend();
@@ -30,6 +31,7 @@ public:
     void failNextCalls(int n, int code = -3);  // next n setter calls fail
     void failReads(bool fail);                 // status/gimbal reads fail
     void setTruth(const CameraState &s);       // what the camera "really" is
+    void setPersonInView(bool on);
     CameraState truth() const;
     QStringList calls() const;                 // setter calls, in order
     int setterCallCount() const;

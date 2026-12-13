@@ -149,10 +149,10 @@ private slots:
         QVERIFY(r.win->messageLabel()->text().contains("Tracking is off"));
         QTRY_VERIFY(r.fake->truth().yaw != yaw0);
         const double pitch0 = r.fake->truth().pitch;
-        r.key(Qt::Key_Up, Qt::ShiftModifier);
-        QTRY_COMPARE(r.fake->truth().pitch, pitch0 + 10);
+        r.key(Qt::Key_Up, Qt::ShiftModifier);  // up = look up = negative pitch on this camera
+        QTRY_COMPARE(r.fake->truth().pitch, pitch0 - 10);
         r.key(Qt::Key_Down);
-        QTRY_COMPARE(r.fake->truth().pitch, pitch0 + 7);
+        QTRY_COMPARE(r.fake->truth().pitch, pitch0 - 7);
         r.key(Qt::Key_Left, Qt::ShiftModifier);
         r.key(Qt::Key_Up);
         r.key(Qt::Key_Down, Qt::ShiftModifier);
@@ -281,13 +281,17 @@ private slots:
         pad.setRange(120, 60);
         for (int sign : {1, -1}) {
             pad.setYawSign(sign);
+            pad.setPitchSign(-sign);
             const QPointF p = pad.pointFor(45, -20);
             const QPointF a = pad.anglesAt(p);
             QVERIFY(std::abs(a.x() - 45) < 0.01);
             QVERIFY(std::abs(a.y() + 20) < 0.01);
         }
         QCOMPARE(pad.heightForWidth(300), 150);
-        QCOMPARE(pad.anglesAt(QPointF(-1000, -1000)).y(), 60.0);  // clamped
+        pad.setPitchSign(1);
+        QCOMPARE(pad.anglesAt(QPointF(-1000, -1000)).y(), 60.0);  // clamped; top = positive when sign is +1
+        pad.setPitchSign(-1);
+        QCOMPARE(pad.anglesAt(QPointF(-1000, -1000)).y(), -60.0);
         pad.setPositions(true, 10, 0, 0, 0);
         pad.setCaption("x");
         pad.setEnabled(false);

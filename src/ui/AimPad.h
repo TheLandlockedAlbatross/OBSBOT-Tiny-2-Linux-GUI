@@ -14,6 +14,9 @@ public:
     // +1: dragging right sends positive yaw; -1: negative.
     void setYawSign(int sign);
     int yawSign() const { return m_yawSign; }
+    // +1: dragging up sends positive pitch; -1: negative.
+    void setPitchSign(int sign);
+    int pitchSign() const { return m_pitchSign; }
     // target = what the UI shows (may be pending); actual = what the camera reported.
     void setPositions(bool known, double targetYaw, double targetPitch, double actualYaw, double actualPitch);
 
@@ -43,6 +46,7 @@ private:
     double m_yawMax = 120.0;
     double m_pitchMax = 60.0;
     int m_yawSign = 1;
+    int m_pitchSign = 1;
     bool m_known = false;
     double m_tYaw = 0, m_tPitch = 0, m_aYaw = 0, m_aPitch = 0;
     bool m_dragging = false;

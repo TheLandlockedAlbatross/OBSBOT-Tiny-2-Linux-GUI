@@ -60,8 +60,8 @@ QImage FakePreviewSource::render(const obsbot::CameraState &s, const QSize &size
     // In manual mode the scene shifts opposite to where the camera points;
     // when tracking, the AI keeps the figure framed.
     const bool tracking = obsbot::isTracking(s.mode);
-    const double dx = tracking ? 0.0 : -s.yaw / 60.0 * w;
-    const double dy = tracking ? 0.0 : s.pitch / 45.0 * h;
+    const double dx = tracking ? 0.0 : s.yaw / 60.0 * w;  // positive yaw looks left
+    const double dy = tracking ? 0.0 : -s.pitch / 45.0 * h;  // positive pitch looks down
 
     p.translate(w / 2, h / 2);
     p.scale(zoom, zoom);

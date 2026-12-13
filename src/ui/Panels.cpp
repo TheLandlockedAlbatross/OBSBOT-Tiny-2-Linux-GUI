@@ -190,6 +190,7 @@ AimCard::AimCard(CameraClient *client, QWidget *parent) : Card(QStringLiteral("A
 {
     m_pad = new AimPad(this);
     m_pad->setRange(120, 60);
+    m_pad->setPitchSign(-1);  // the camera's positive pitch looks down
     connect(m_pad, &AimPad::aimRequested, this, [this](double y, double p) { m_client->aim(y, p); });
     connect(m_pad, &AimPad::recentreRequested, this, [this]() { m_client->recentre(); });
     body()->addWidget(m_pad);
@@ -228,7 +229,7 @@ void AimCard::setYawSign(int sign)
 
 void AimCard::nudge(int dx, int dy, double step)
 {
-    m_client->nudgeAim(dx * step * m_pad->yawSign(), dy * step);
+    m_client->nudgeAim(dx * step * m_pad->yawSign(), dy * step * m_pad->pitchSign());
 }
 
 void AimCard::refresh()

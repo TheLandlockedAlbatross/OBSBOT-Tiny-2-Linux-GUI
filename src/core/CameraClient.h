@@ -80,6 +80,8 @@ private:
     void hold(Field f, quint64 id, int extraMs = 0);
     bool matches(Field f) const;
     void releaseHolds();
+    void modeRefused(TrackMode wanted);
+    static QString modeRefusedText(TrackMode wanted);
     void recompute();
     bool channelBusy(Command::Channel ch) const;
     qint64 now() const { return m_clock(); }
@@ -96,6 +98,7 @@ private:
         qint64 until = 0;
         quint64 id = 0;
         Command::Channel channel = Command::ChRefresh;
+        bool sawSwitching = false;  // mode only: the camera started switching
     };
     std::array<Hold, FieldCount> m_holds;
 

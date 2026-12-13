@@ -29,6 +29,12 @@ void AimPad::setYawSign(int sign)
     update();
 }
 
+void AimPad::setPitchSign(int sign)
+{
+    m_pitchSign = sign < 0 ? -1 : 1;
+    update();
+}
+
 void AimPad::setPositions(bool known, double ty, double tp, double ay, double ap)
 {
     if (known == m_known && ty == m_tYaw && tp == m_tPitch && ay == m_aYaw && ap == m_aPitch) return;
@@ -73,7 +79,7 @@ QPointF AimPad::pointFor(double yaw, double pitch) const
 {
     const QRectF r = padRect();
     const double x = std::clamp(m_yawSign * yaw / m_yawMax, -1.0, 1.0);
-    const double y = std::clamp(pitch / m_pitchMax, -1.0, 1.0);
+    const double y = std::clamp(m_pitchSign * pitch / m_pitchMax, -1.0, 1.0);
     return {r.center().x() + x * r.width() / 2, r.center().y() - y * r.height() / 2};
 }
 
@@ -82,7 +88,7 @@ QPointF AimPad::anglesAt(const QPointF &pos) const
     const QRectF r = padRect();
     const double x = std::clamp((pos.x() - r.center().x()) / (r.width() / 2), -1.0, 1.0);
     const double y = std::clamp((r.center().y() - pos.y()) / (r.height() / 2), -1.0, 1.0);
-    return {m_yawSign * x * m_yawMax, y * m_pitchMax};
+    return {m_yawSign * x * m_yawMax, m_pitchSign * y * m_pitchMax};
 }
 
 void AimPad::paintEvent(QPaintEvent *)
@@ -107,7 +113,7 @@ void AimPad::paintEvent(QPaintEvent *)
         }
     for (int d = 30; d < m_pitchMax; d += 30)
         for (int s : {-1, 1}) {
-            const double y = pointFor(0, s * d).y();
+            const double y = pointFor(0, m_pitchSign * s * d).y();
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
         }
     QColor axis = theme::surface3().lighter(150);

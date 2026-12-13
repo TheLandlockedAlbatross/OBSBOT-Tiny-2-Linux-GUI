@@ -111,8 +111,42 @@ void CameraClient::onDeviceState(const CameraState &s)
         m_desired = s;
         emit connectionChanged(s.connected);
     }
+
+    // A mode change the camera started but then abandoned (the Tiny 2 does this
+    // for single-person tracking when nobody is in view) is reported, not hidden.
+    Hold &mh = m_holds[FieldMode];
+    if (mh.active && s.connected) {
+        if (s.mode == TrackMode::Switching) {
+            mh.sawSwitching = true;
+        } else if (mh.sawSwitching && s.mode != m_desired.mode && !channelBusy(mh.channel)) {
+            mh.active = false;
+            modeRefused(m_desired.mode);
+        }
+    }
     releaseHolds();
     recompute();
+}
+
+QString CameraClient::modeRefusedText(TrackMode wanted)
+{
+    switch (wanted) {
+    case TrackMode::FullBody:
+    case TrackMode::UpperBody:
+    case TrackMode::CloseUp:
+    case TrackMode::Headless:
+    case TrackMode::LowerBody:
+        return QStringLiteral("The camera did not start %1 tracking: it needs to see a person. "
+                              "Step into the picture and try again (T).")
+            .arg(trackModeLabel(wanted).toLower());
+    case TrackMode::Off: return QStringLiteral("The camera did not turn tracking off. Try again (T).");
+    default: break;
+    }
+    return QStringLiteral("The camera did not switch to %1 mode. Try again.").arg(trackModeLabel(wanted).toLower());
+}
+
+void CameraClient::modeRefused(TrackMode wanted)
+{
+    emit message(modeRefusedText(wanted), true);
 }
 
 void CameraClient::onCommandFinished(const Command &cmd, bool ok, const QString &error)
@@ -156,7 +190,12 @@ void CameraClient::releaseHolds()
     for (int f = 0; f < FieldCount; ++f) {
         Hold &h = m_holds[f];
         if (!h.active || channelBusy(h.channel)) continue;
-        if (matches(Field(f)) || t >= h.until) h.active = false;
+        if (matches(Field(f))) {
+            h.active = false;
+        } else if (t >= h.until) {
+            h.active = false;
+            if (f == FieldMode && m_device.connected) modeRefused(m_desired.mode);
+        }
     }
 }
 
@@ -244,6 +283,7 @@ void CameraClient::setTrackMode(TrackMode m)
     if (isSelectable(m)) m_preferred = m;
     // Mode changes take the camera a second or two; hold a bit longer.
     m_holds[FieldMode].channel = Command::ChMode;
+    m_holds[FieldMode].sawSwitching = false;
     hold(FieldMode, c.id, 2500);
     submit(c);
     recompute();
@@ -315,6 +355,7 @@ void CameraClient::aim(double yaw, double pitch)
         c.stopTrackingFirst = true;
         m_desired.mode = TrackMode::Off;
         m_holds[FieldMode].channel = Command::ChGimbal;
+        m_holds[FieldMode].sawSwitching = false;
         hold(FieldMode, c.id, 2500);
         emit message(QStringLiteral("Tracking is off while you aim by hand. Press T to turn it back on."), false);
     }
@@ -341,6 +382,7 @@ void CameraClient::recentre()
         c.stopTrackingFirst = true;
         m_desired.mode = TrackMode::Off;
         m_holds[FieldMode].channel = Command::ChGimbal;
+        m_holds[FieldMode].sawSwitching = false;
         hold(FieldMode, c.id, 2500);
         emit message(QStringLiteral("Tracking is off so the camera can stay centred. Press T to turn it back on."),
                      false);

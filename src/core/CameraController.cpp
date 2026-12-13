@@ -91,6 +91,7 @@ void CameraController::pollNow()
         lose();
         return;
     }
+    m_backend->requestFreshStatus();  // the SDK's status cache otherwise lags 2-3 s
     CameraState s = m_state;
     if (readInto(s)) {
         publish(s);

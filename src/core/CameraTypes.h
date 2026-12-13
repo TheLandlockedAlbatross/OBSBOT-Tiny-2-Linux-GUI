@@ -52,8 +52,11 @@ struct CameraState {
     std::optional<bool> autoZoom;
 
     bool gimbalKnown = false;
-    double yaw = 0.0;    // motor angle, degrees; positive = camera's left
-    double pitch = 0.0;  // motor angle, degrees; positive = up
+    // Motor angles in degrees, as the SDK reports them. Checked against the
+    // picture on a Tiny 2: positive yaw turns toward the left of the
+    // unmirrored image, positive pitch looks down.
+    double yaw = 0.0;
+    double pitch = 0.0;
 
     int autoSleepSeconds = -1;  // -1 unknown, 0 never
 
@@ -65,8 +68,10 @@ inline constexpr double kZoomMin = 1.0;
 inline constexpr double kZoomMax = 4.0;
 inline constexpr double kYawMin = -140.0;
 inline constexpr double kYawMax = 140.0;
-inline constexpr double kPitchMin = -90.0;
-inline constexpr double kPitchMax = 90.0;
+inline constexpr double kPitchMin = -90.0;  // straight up
+// Tilting a Tiny 2 further down than about 70 degrees is its "go to sleep"
+// gesture, so manual aim stops well short of that.
+inline constexpr double kPitchMax = 55.0;
 
 double clampZoom(double x);
 double clampYaw(double deg);

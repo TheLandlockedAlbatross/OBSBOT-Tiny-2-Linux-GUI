@@ -86,6 +86,12 @@ void FakeBackend::failReads(bool fail)
     m_failReads = fail;
 }
 
+void FakeBackend::setPersonInView(bool on)
+{
+    QMutexLocker l(&m_mutex);
+    m_opts.personInView = on;
+}
+
 void FakeBackend::setTruth(const CameraState &s)
 {
     QMutexLocker l(&m_mutex);
@@ -188,6 +194,8 @@ Result FakeBackend::setTrackMode(TrackMode mode)
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setTrackMode:%1").arg(trackModeLabel(mode)), true);
     if (!r.ok) return r;
+    const SdkMode sm = toSdkMode(mode);
+    if (sm.mode == sdkmode::Human && !m_opts.personInView) mode = TrackMode::Off;  // nobody to lock on to
     if (m_opts.modeSwitchMs > 0) {
         m_switchTarget = mode;
         m_switchUntil = m_clock.elapsed() + m_opts.modeSwitchMs;

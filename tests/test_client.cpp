@@ -243,6 +243,45 @@ private slots:
         QTRY_COMPARE(r.fake->truth().run, RunState::Asleep);
     }
 
+    void refusedModeIsReported()
+    {
+        FakeBackend::Options o;
+        o.personInView = false;
+        o.modeSwitchMs = 120;
+        Rig r(o);
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.client->setTrackMode(TrackMode::UpperBody);
+        QCOMPARE(r.client->state().mode, TrackMode::UpperBody);  // optimistic
+        QTRY_VERIFY(!msgs.isEmpty());
+        QVERIFY(msgs.last().at(1).toBool());
+        QVERIFY2(msgs.last().at(0).toString().contains("needs to see a person"), qPrintable(msgs.last().at(0).toString()));
+        QCOMPARE(r.client->state().mode, TrackMode::Off);  // the truth, immediately
+        QVERIFY(!r.client->isPending(CameraClient::FieldMode));
+
+        // Group mode does not need a person.
+        r.client->setTrackMode(TrackMode::Group);
+        QTRY_COMPARE(r.client->deviceState().mode, TrackMode::Group);
+        QCOMPARE(msgs.size(), 1);
+        r.fake->setPersonInView(true);
+    }
+
+    void refusedWithoutSwitchingTimesOut()
+    {
+        FakeBackend::Options o;
+        o.personInView = false;
+        Rig r(o, 200);
+        r.startConnected();
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.client->setTrackMode(TrackMode::CloseUp);
+        QTRY_VERIFY_WITH_TIMEOUT(!msgs.isEmpty(), 5000);
+        QVERIFY(msgs.last().at(0).toString().contains("close-up"));
+        QCOMPARE(r.client->state().mode, TrackMode::Off);
+    }
+
     void autoZoomAndFovCycle()
     {
         Rig r;
