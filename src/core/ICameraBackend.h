@@ -23,11 +23,14 @@ public:
     virtual ~ICameraBackend() = default;
 
     // Begin looking for cameras. onDevicesChanged may be called from any thread
-    // whenever a camera is plugged in or removed.
-    virtual void start(std::function<void()> onDevicesChanged) = 0;
+    // whenever a camera is plugged in (added) or removed, with its serial
+    // (empty if unknown). After stop() returns it must not be called again.
+    using DevicesChanged = std::function<void(const QString &serial, bool added)>;
+    virtual void start(DevicesChanged onDevicesChanged) = 0;
     virtual void stop() = 0;
 
-    // A connected, ready, supported camera, or nothing.
+    // A connected, ready, supported camera, or nothing. Keeps returning the same
+    // camera while it stays plugged in.
     virtual std::optional<DeviceInfo> findDevice() = 0;
 
     // Fill run state, mode, zoom, fov (and fovReported), auto-sleep.

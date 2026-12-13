@@ -7,12 +7,13 @@
 #include "ICameraBackend.h"
 
 #include <QObject>
-#include <atomic>
 #include <memory>
 
 class QTimer;
 
 namespace obsbot {
+
+class DeviceEventRelay;
 
 class CameraController : public QObject {
     Q_OBJECT
@@ -42,11 +43,17 @@ public slots:
 signals:
     void stateChanged(const obsbot::CameraState &state);
     void commandFinished(const obsbot::Command &cmd, bool ok, const QString &error);
+    // After every poll, whether or not anything changed: a heartbeat for the
+    // UI thread, and the moment a fresh status read (ok) is available.
+    void pollCompleted(bool ok);
+    // A camera was plugged in or removed. Emitted from the backend's thread
+    // as soon as the backend says so, even while this worker is busy.
+    void deviceEvent(const QString &serial, bool added);
 
 private:
     void onDevicesChanged();
     bool readInto(CameraState &s);
-    void lose();
+    void lose(bool unresponsive = false, const DeviceInfo &info = {});
     void publish(const CameraState &s);
     void scheduleQuickPoll();
     Result run(const Command &cmd);
@@ -58,7 +65,7 @@ private:
     CameraState m_state;
     int m_failures = 0;
     bool m_running = false;
-    std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<DeviceEventRelay> m_relay;
 };
 
 }  // namespace obsbot

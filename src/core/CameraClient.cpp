@@ -15,6 +15,7 @@ CameraClient::CameraClient(std::unique_ptr<ICameraBackend> backend, QObject *par
 {
     qRegisterMetaType<obsbot::CameraState>();
     qRegisterMetaType<obsbot::Command>();
+    qRegisterMetaType<obsbot::TrackMode>();
 
     auto mono = std::make_shared<QElapsedTimer>();
     mono->start();
@@ -26,11 +27,16 @@ CameraClient::CameraClient(std::unique_ptr<ICameraBackend> backend, QObject *par
     connect(m_controller, &CameraController::stateChanged, this, &CameraClient::onDeviceState, Qt::QueuedConnection);
     connect(m_controller, &CameraController::commandFinished, this, &CameraClient::onCommandFinished,
             Qt::QueuedConnection);
+    connect(m_controller, &CameraController::pollCompleted, this, &CameraClient::onPollCompleted, Qt::QueuedConnection);
+    // Emitted from the backend's thread; queued so it reaches us even while
+    // the worker is stuck in a camera call.
+    connect(m_controller, &CameraController::deviceEvent, this, &CameraClient::onDeviceEvent, Qt::QueuedConnection);
 
     for (auto &ch : m_channels) ch.setSender([this](const Command &c) { dispatch(c); });
 
     m_holdTimer.setInterval(250);
     connect(&m_holdTimer, &QTimer::timeout, this, [this]() {
+        checkResponding();
         releaseHolds();
         recompute();
     });
@@ -48,6 +54,7 @@ void CameraClient::start()
     if (m_started) return;
     m_started = true;
     m_startedAt = now();
+    m_lastHeard = m_startedAt;
     m_thread->start();
     QMetaObject::invokeMethod(m_controller, &CameraController::start, Qt::QueuedConnection);
     m_holdTimer.start();
@@ -60,25 +67,31 @@ bool CameraClient::shutdown(int timeoutMs)
     m_stopped = true;
     m_holdTimer.stop();
     m_searchTimer.stop();
+    CameraController *ctl = m_controller;
+    m_controller = nullptr;
     if (!m_thread->isRunning()) {
-        delete m_controller;
-        m_controller = nullptr;
+        delete ctl;
         delete m_thread;
         m_thread = nullptr;
         return true;
     }
-    QMetaObject::invokeMethod(m_controller, &CameraController::stop, Qt::QueuedConnection);
-    m_thread->quit();
+    // Stop the backend, schedule the controller's deletion and end the event
+    // loop, all on the worker and in that order, after whatever call it is in.
+    // Deferred deletions run when the thread finishes, so the controller (and
+    // its timers) die on their own thread.
+    QMetaObject::invokeMethod(ctl, [ctl]() {
+        ctl->stop();
+        ctl->deleteLater();
+        QThread::currentThread()->quit();
+    }, Qt::QueuedConnection);
     if (!m_thread->wait(timeoutMs)) {
-        // A camera call is stuck. Leave the worker (and its thread object)
-        // behind; the process is exiting. The thread ends on its own once the
-        // call returns, because its event loop has been told to quit.
-        m_controller = nullptr;
+        // A camera call is stuck. The steps above still run once it returns;
+        // the thread object then deletes itself. Don't wait for it.
+        QThread *t = m_thread;
         m_thread = nullptr;
+        connect(t, &QThread::finished, t, &QObject::deleteLater);
         return false;
     }
-    delete m_controller;
-    m_controller = nullptr;
     delete m_thread;
     m_thread = nullptr;
     return true;
@@ -98,7 +111,53 @@ void CameraClient::setPreferredFraming(TrackMode m)
 
 // ---- worker messages ----------------------------------------------------
 
+void CameraClient::heard()
+{
+    m_lastHeard = now();
+    if (!m_responding) {
+        m_responding = true;
+        emit respondingChanged(true);
+    }
+}
+
+void CameraClient::checkResponding()
+{
+    if (!m_started || m_stopped || !m_responding) return;
+    if (now() - m_lastHeard <= m_stuckMs) return;
+    m_responding = false;
+    // Show the camera's last known values instead of "pending" forever.
+    for (auto &h : m_holds) h.active = false;
+    emit respondingChanged(false);
+    if (m_device.connected)
+        emit message(QStringLiteral("The camera is not answering. If this lasts, unplug it and plug it back in."), true);
+    recompute();
+}
+
+void CameraClient::onDeviceEvent(const QString &serial, bool added)
+{
+    if (added) {
+        m_lostLocally = false;
+        return;
+    }
+    // Normally the worker notices an unplug within a poll. If it is stuck in a
+    // camera call it cannot, so show the loss now.
+    if (!m_responding && m_device.connected && (serial.isEmpty() || serial == m_device.info.serial)) {
+        m_lostLocally = true;
+        applyDeviceState(CameraState{});
+    }
+}
+
 void CameraClient::onDeviceState(const CameraState &s)
+{
+    heard();
+    if (m_lostLocally) {
+        if (s.connected) return;  // stale: the worker has not seen the unplug yet
+        m_lostLocally = false;
+    }
+    applyDeviceState(s);
+}
+
+void CameraClient::applyDeviceState(const CameraState &s)
 {
     const bool wasConnected = m_device.connected;
     m_device = s;
@@ -127,6 +186,35 @@ void CameraClient::onDeviceState(const CameraState &s)
     recompute();
 }
 
+void CameraClient::onPollCompleted(bool ok)
+{
+    heard();
+    if (ok) checkRefusal();
+}
+
+// The Tiny 2 drops a refused mode within a few hundred ms, often between two
+// polls, so "Switching" is not always seen. After the command has finished, a
+// couple of fresh reads that still disagree are enough.
+void CameraClient::checkRefusal()
+{
+    Hold &mh = m_holds[FieldMode];
+    if (!mh.active || !mh.finished || !m_device.connected || channelBusy(mh.channel)) return;
+    const TrackMode seen = m_device.mode;
+    if (seen == m_desired.mode || seen == TrackMode::Switching || seen == TrackMode::Unknown) return;
+    ++mh.mismatches;
+    if (mh.mismatches >= m_refusalPolls && now() - mh.finishedAt >= m_refusalMinMs) {
+        mh.active = false;
+        modeRefused(m_desired.mode);
+        recompute();
+    }
+}
+
+CameraClient::TrackingPhase CameraClient::trackingPhase() const
+{
+    if (!m_holds[FieldMode].active) return TrackingPhase::Settled;
+    return isTracking(m_desired.mode) ? TrackingPhase::Starting : TrackingPhase::Stopping;
+}
+
 QString CameraClient::modeRefusedText(TrackMode wanted)
 {
     switch (wanted) {
@@ -146,16 +234,26 @@ QString CameraClient::modeRefusedText(TrackMode wanted)
 
 void CameraClient::modeRefused(TrackMode wanted)
 {
+    emit trackingRefused(wanted);
     emit message(modeRefusedText(wanted), true);
 }
 
 void CameraClient::onCommandFinished(const Command &cmd, bool ok, const QString &error)
 {
+    heard();
     m_channels[cmd.channel()].finished(cmd.id);
     if (!ok) {
         for (auto &h : m_holds)
             if (h.active && h.id == cmd.id) h.active = false;
-        if (!error.isEmpty()) emit message(error, true);
+        // If the camera went away meanwhile, the disconnect message says it all.
+        if (!error.isEmpty() && m_device.connected) emit message(error, true);
+    } else {
+        Hold &mh = m_holds[FieldMode];
+        if (mh.active && mh.id == cmd.id) {
+            mh.finished = true;
+            mh.finishedAt = now();
+            mh.mismatches = 0;
+        }
     }
     releaseHolds();
     recompute();
@@ -189,12 +287,16 @@ void CameraClient::releaseHolds()
     const qint64 t = now();
     for (int f = 0; f < FieldCount; ++f) {
         Hold &h = m_holds[f];
-        if (!h.active || channelBusy(h.channel)) continue;
-        if (matches(Field(f))) {
+        if (!h.active) continue;
+        // While a command is on its way the camera's reading is not yet
+        // meaningful, unless the camera has stopped answering altogether.
+        const bool busy = channelBusy(h.channel);
+        if (busy && m_responding) continue;
+        if (!busy && matches(Field(f))) {
             h.active = false;
         } else if (t >= h.until) {
             h.active = false;
-            if (f == FieldMode && m_device.connected) modeRefused(m_desired.mode);
+            if (f == FieldMode && m_device.connected && !busy) modeRefused(m_desired.mode);
         }
     }
 }
@@ -205,6 +307,8 @@ void CameraClient::hold(Field f, quint64 id, int extraMs)
     h.active = true;
     h.id = id;
     h.until = now() + m_holdMs + extraMs;
+    h.finished = false;
+    h.mismatches = 0;
 }
 
 void CameraClient::recompute()
@@ -250,6 +354,19 @@ void CameraClient::submit(const Command &cmd)
     m_channels[cmd.channel()].submit(cmd);
 }
 
+void CameraClient::submitGimbal(const Command &cmd)
+{
+    Coalescer &ch = m_channels[Command::ChGimbal];
+    ch.submit(cmd);
+    // If this move replaced one that was to turn tracking off first, it now
+    // carries that step, so the pending "tracking off" follows this command.
+    const auto &p = ch.pending();
+    Hold &mh = m_holds[FieldMode];
+    if (p && p->id == cmd.id && p->stopTrackingFirst && !cmd.stopTrackingFirst && mh.active &&
+        mh.channel == Command::ChGimbal)
+        mh.id = cmd.id;
+}
+
 bool CameraClient::guard(bool needsAwake)
 {
     if (!m_device.connected) {
@@ -275,7 +392,7 @@ int CameraClient::replacedCommandCount() const
 
 void CameraClient::setTrackMode(TrackMode m)
 {
-    if (m == TrackMode::Unknown || m == TrackMode::Switching) return;
+    if (m != TrackMode::Off && !isSelectable(m)) return;
     if (!guard(true)) return;
     Command c = make(Command::SetTrackMode);
     c.mode = m;
@@ -363,7 +480,7 @@ void CameraClient::aim(double yaw, double pitch)
     m_desired.pitch = c.value2;
     m_holds[FieldAim].channel = Command::ChGimbal;
     hold(FieldAim, c.id);
-    submit(c);
+    submitGimbal(c);
     recompute();
 }
 
@@ -391,7 +508,7 @@ void CameraClient::recentre()
     m_desired.pitch = 0;
     m_holds[FieldAim].channel = Command::ChGimbal;
     hold(FieldAim, c.id, 1500);
-    submit(c);
+    submitGimbal(c);
     recompute();
 }
 

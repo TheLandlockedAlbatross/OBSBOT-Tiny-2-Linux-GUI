@@ -16,8 +16,14 @@ bool Coalescer::submit(const Command &cmd)
         sendNow(cmd);
         return true;
     }
-    if (m_pending) ++m_replaced;
-    m_pending = cmd;
+    Command next = cmd;
+    if (m_pending) {
+        ++m_replaced;
+        // A replaced gimbal move may have been the one that turns tracking
+        // off first; the move that replaces it must still do that.
+        if (m_pending->stopTrackingFirst) next.stopTrackingFirst = true;
+    }
+    m_pending = next;
     return false;
 }
 

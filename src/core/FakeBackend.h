@@ -38,7 +38,7 @@ public:
     void clearCalls();
 
     // ---- ICameraBackend ----
-    void start(std::function<void()> onDevicesChanged) override;
+    void start(DevicesChanged onDevicesChanged) override;
     void stop() override;
     std::optional<DeviceInfo> findDevice() override;
     Result readStatus(CameraState &state) override;
@@ -54,6 +54,7 @@ public:
 
 private:
     void delay() const;
+    void notify(const QString &serial, bool added);
     bool visibleLocked() const;
     Result setterPrologue(const QString &call, bool needsAwake);
 
@@ -68,7 +69,8 @@ private:
     int m_failCode = -3;
     bool m_failReads = false;
     QStringList m_calls;
-    std::function<void()> m_onChanged;
+    QMutex m_cbMutex;
+    DevicesChanged m_onChanged;
 };
 
 }  // namespace obsbot

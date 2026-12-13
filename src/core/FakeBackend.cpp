@@ -46,25 +46,33 @@ bool FakeBackend::visibleLocked() const
 
 void FakeBackend::plug()
 {
-    std::function<void()> cb;
+    QString serial;
     {
         QMutexLocker l(&m_mutex);
         m_opts.plugged = true;
         m_pluggedAt = m_clock.elapsed();
-        cb = m_onChanged;
+        serial = m_truth.info.serial;
     }
-    if (cb) cb();
+    notify(serial, true);
 }
 
 void FakeBackend::unplug()
 {
-    std::function<void()> cb;
+    QString serial;
     {
         QMutexLocker l(&m_mutex);
         m_opts.plugged = false;
-        cb = m_onChanged;
+        serial = m_truth.info.serial;
     }
-    if (cb) cb();
+    notify(serial, false);
+}
+
+void FakeBackend::notify(const QString &serial, bool added)
+{
+    // Like the SDK: the callback runs on the caller's thread, and stop() does
+    // not return while it runs.
+    QMutexLocker l(&m_cbMutex);
+    if (m_onChanged) m_onChanged(serial, added);
 }
 
 void FakeBackend::setLatency(int ms)
@@ -122,15 +130,15 @@ void FakeBackend::clearCalls()
     m_calls.clear();
 }
 
-void FakeBackend::start(std::function<void()> onDevicesChanged)
+void FakeBackend::start(DevicesChanged onDevicesChanged)
 {
-    QMutexLocker l(&m_mutex);
+    QMutexLocker l(&m_cbMutex);
     m_onChanged = std::move(onDevicesChanged);
 }
 
 void FakeBackend::stop()
 {
-    QMutexLocker l(&m_mutex);
+    QMutexLocker l(&m_cbMutex);
     m_onChanged = nullptr;
 }
 

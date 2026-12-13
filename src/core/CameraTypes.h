@@ -60,6 +60,10 @@ struct CameraState {
 
     int autoSleepSeconds = -1;  // -1 unknown, 0 never
 
+    // The camera is plugged in (info is filled) but does not answer status
+    // reads, so it is not treated as connected.
+    bool unresponsive = false;
+
     bool operator==(const CameraState &) const = default;
 };
 
@@ -98,7 +102,8 @@ TrackMode fromSdkMode(int mode, int sub);
 
 // Is the AI steering the gimbal (so manual aim would be fought)?
 bool isTracking(TrackMode m);
-// Human-tracking framings and other selectable modes.
+// Human-tracking framings and other selectable modes. False for any value
+// outside the enum (e.g. a corrupt settings file).
 bool isSelectable(TrackMode m);
 
 QString trackModeLabel(TrackMode m);

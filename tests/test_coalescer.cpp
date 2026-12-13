@@ -16,6 +16,8 @@ static Command zoom(quint64 id, double v)
 class TestCoalescer : public QObject {
     Q_OBJECT
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void sendsImmediatelyWhenIdle()
     {
         QList<Command> sent;
@@ -61,6 +63,34 @@ private slots:
         QVERIFY(!co.hasPending());
         QVERIFY(co.submit(zoom(3, 1.3)));
         QCOMPARE(sent.size(), 2);
+    }
+    void replacementKeepsStopTrackingFirst()
+    {
+        QList<Command> sent;
+        Coalescer co([&](const Command &c) { sent << c; });
+        Command a;
+        a.kind = Command::Aim;
+        a.id = 1;
+        co.submit(a);  // in flight
+        Command b = a;
+        b.id = 2;
+        b.stopTrackingFirst = true;
+        co.submit(b);  // pending, turns tracking off first
+        Command c = a;
+        c.id = 3;
+        c.value = 30;
+        co.submit(c);  // replaces b
+        QVERIFY(co.pending()->stopTrackingFirst);
+        QCOMPARE(co.pending()->id, 3u);
+        co.finished(1);
+        QCOMPARE(sent.last().id, 3u);
+        QVERIFY(sent.last().stopTrackingFirst);
+        QCOMPARE(sent.last().value, 30.0);
+        // Once sent, the flag does not stick to later commands.
+        Command d = a;
+        d.id = 4;
+        co.submit(d);
+        QVERIFY(!co.pending()->stopTrackingFirst);
     }
     void worksWithoutSender()
     {

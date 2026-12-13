@@ -1,12 +1,13 @@
 #include "CameraController.h"
 
-#include <QPointer>
+#include "DeviceEventRelay.h"
+
 #include <QTimer>
 
 namespace obsbot {
 
 CameraController::CameraController(std::unique_ptr<ICameraBackend> backend, QObject *parent)
-    : QObject(parent), m_backend(std::move(backend))
+    : QObject(parent), m_backend(std::move(backend)), m_relay(std::make_shared<DeviceEventRelay>())
 {
 }
 
@@ -19,7 +20,6 @@ void CameraController::start()
 {
     if (m_running) return;
     m_running = true;
-    m_alive->store(true);
 
     if (!m_timer) {
         m_timer = new QTimer(this);
@@ -29,15 +29,14 @@ void CameraController::start()
         connect(m_quick, &QTimer::timeout, this, &CameraController::pollNow);
     }
 
-    // The backend may call this from its own thread; hop onto ours.
-    auto alive = m_alive;
-    QPointer<CameraController> self(this);
-    m_backend->start([alive, self]() {
-        if (!alive->load()) return;
-        QMetaObject::invokeMethod(self.data(), [self]() {
-            if (self) self->onDevicesChanged();
-        }, Qt::QueuedConnection);
+    // The backend calls this from its own thread. The relay is cleared in
+    // stop(), which always runs before this object is destroyed, so `this` is
+    // alive whenever the lambda runs.
+    m_relay->set([this](const QString &serial, bool added) {
+        emit deviceEvent(serial, added);
+        QMetaObject::invokeMethod(this, &CameraController::onDevicesChanged, Qt::QueuedConnection);
     });
+    m_backend->start([relay = m_relay](const QString &serial, bool added) { relay->notify(serial, added); });
 
     m_timer->start(m_timing.searchPollMs);
     pollNow();
@@ -47,7 +46,7 @@ void CameraController::stop()
 {
     if (!m_running) return;
     m_running = false;
-    m_alive->store(false);
+    m_relay->clear();  // waits for an event being delivered right now
     if (m_timer) m_timer->stop();
     if (m_quick) m_quick->stop();
     m_backend->stop();
@@ -65,46 +64,68 @@ void CameraController::publish(const CameraState &s)
     emit stateChanged(m_state);
 }
 
-void CameraController::lose()
+void CameraController::lose(bool unresponsive, const DeviceInfo &info)
 {
     m_failures = 0;
-    publish(CameraState{});
+    CameraState s;
+    s.unresponsive = unresponsive;
+    if (unresponsive) s.info = info;
+    publish(s);
     if (m_timer && m_running) m_timer->start(m_timing.searchPollMs);
 }
 
 void CameraController::pollNow()
 {
     if (!m_running) return;
+    const auto info = m_backend->findDevice();
+    if (!info) {
+        if (m_state.connected || m_state.unresponsive) lose();
+        m_failures = 0;
+        emit pollCompleted(false);
+        return;
+    }
+    // A different camera under the same connection is a new connection.
+    if (m_state.connected && info->serial != m_state.info.serial) lose();
+
     if (!m_state.connected) {
-        auto info = m_backend->findDevice();
-        if (!info) return;
         CameraState s;
         s.connected = true;
         s.info = *info;
+        // Only a camera that answers counts as connected; one that is found
+        // but keeps failing reads is reported as such, without flapping.
+        if (!readInto(s)) {
+            if (++m_failures >= m_timing.failuresBeforeLost) {
+                CameraState u;
+                u.unresponsive = true;
+                u.info = *info;
+                publish(u);
+            }
+            emit pollCompleted(false);
+            return;
+        }
         m_failures = 0;
         m_timer->start(m_timing.connectedPollMs);
-        readInto(s);  // read before publishing so the UI sees a full state at once
         publish(s);
+        emit pollCompleted(true);
         return;
     }
-    if (!m_backend->findDevice()) {
-        lose();
-        return;
-    }
+
     m_backend->requestFreshStatus();  // the SDK's status cache otherwise lags 2-3 s
     CameraState s = m_state;
-    if (readInto(s)) {
+    const bool ok = readInto(s);
+    if (ok) {
+        m_failures = 0;
         publish(s);
     } else if (++m_failures >= m_timing.failuresBeforeLost) {
-        lose();
+        lose(true, m_state.info);
     }
+    emit pollCompleted(ok);
 }
 
 bool CameraController::readInto(CameraState &s)
 {
     Result r = m_backend->readStatus(s);
     if (!r.ok) return false;
-    m_failures = 0;
     double yaw = 0, pitch = 0;
     if (m_backend->readGimbal(yaw, pitch).ok) {
         s.gimbalKnown = true;
@@ -136,7 +157,7 @@ Result CameraController::run(const Command &cmd)
                                         : m_backend->recentre();
     }
     case Command::SetAwake: return m_backend->setAwake(cmd.flag);
-    case Command::Refresh: break;
+    case Command::Refresh: break;  // handled in execute()
     }
     return Result::success();
 }
@@ -158,7 +179,10 @@ void CameraController::execute(const Command &cmd)
     }
 
     Result r = run(cmd);
-    if (r.ok) {
+    if (!r.ok && !m_backend->findDevice()) {
+        // Unplugged while the command ran: say that, not "try again".
+        lose();
+    } else if (r.ok) {
         // Fields the camera does not report: remember what we set.
         CameraState s = m_state;
         if (cmd.kind == Command::SetAutoZoom) s.autoZoom = cmd.flag;

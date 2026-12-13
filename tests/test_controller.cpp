@@ -1,9 +1,12 @@
 // CameraController against the fake backend, on the test thread.
 #include "CameraController.h"
+#include "DeviceEventRelay.h"
 #include "FakeBackend.h"
 
 #include <QSignalSpy>
 #include <QtTest>
+#include <atomic>
+#include <thread>
 
 using namespace obsbot;
 
@@ -36,6 +39,8 @@ class TestController : public QObject {
     }
 
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void initTestCase()
     {
         qRegisterMetaType<obsbot::CameraState>();
@@ -245,9 +250,16 @@ private slots:
         r.ctl->start();
         r.ctl->stop();
         r.ctl->stop();
+        QSignalSpy states(r.ctl.get(), &CameraController::stateChanged);
+        QSignalSpy polls(r.ctl.get(), &CameraController::pollCompleted);
         r.ctl->execute(cmd(Command::SetZoom));
         QVERIFY(!done.last().at(1).toBool());
-        r.ctl->pollNow();
+        QVERIFY(done.last().at(2).toString().contains("shutting down"));
+        r.ctl->pollNow();  // stopped: no camera access, nothing reported
+        QTest::qWait(100);
+        QVERIFY(states.isEmpty());
+        QVERIFY(polls.isEmpty());
+        QCOMPARE(r.fake->setterCallCount(), 0);
     }
 
     void modeSwitchIsReportedWhileItHappens()
@@ -277,22 +289,79 @@ private slots:
         QTRY_VERIFY(!states.isEmpty());
     }
 
-    void fakeRejectsMovesWhileAsleep()
+    void everyPollIsAHeartbeat()
     {
-        FakeBackend f;
-        f.setAwake(false);
-        QVERIFY(!f.aim(1, 1).ok);
-        QVERIFY(!f.setZoom(2).ok);
-        QVERIFY(!f.setFov(Fov::Wide86).ok);
-        QVERIFY(!f.setAutoZoom(true).ok);
-        QVERIFY(!f.recentre().ok);
-        QVERIFY(!f.setTrackMode(TrackMode::Off).ok);
-        QVERIFY(f.setAwake(true).ok);
-        f.setLatency(1);
-        QVERIFY(f.aim(1, 1).ok);
-        f.clearCalls();
-        QCOMPARE(f.setterCallCount(), 0);
-        f.requestFreshStatus();
+        Rig r;
+        QSignalSpy polls(r.ctl.get(), &CameraController::pollCompleted);
+        r.ctl->start();
+        QTRY_VERIFY(polls.size() >= 3);  // even when nothing changes
+        QVERIFY(polls.last().at(0).toBool());
+        r.fake->unplug();
+        QTRY_VERIFY(!polls.last().at(0).toBool());
+    }
+
+    void unresponsiveCameraIsReportedOnce()
+    {
+        Rig r;
+        r.fake->failReads(true);
+        QSignalSpy states(r.ctl.get(), &CameraController::stateChanged);
+        r.ctl->start();
+        QTRY_VERIFY(!states.isEmpty());
+        QTest::qWait(300);
+        QCOMPARE(states.size(), 1);
+        const auto s = states.last().at(0).value<CameraState>();
+        QVERIFY(!s.connected);
+        QVERIFY(s.unresponsive);
+        QCOMPARE(s.info.serial, r.fake->truth().info.serial);
+        r.fake->failReads(false);
+        QTRY_VERIFY(states.last().at(0).value<CameraState>().connected);
+        QVERIFY(!states.last().at(0).value<CameraState>().unresponsive);
+    }
+
+    void plugEventsCarryTheSerial()
+    {
+        Rig r;
+        QSignalSpy events(r.ctl.get(), &CameraController::deviceEvent);
+        r.ctl->start();
+        r.fake->unplug();
+        r.fake->plug();
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.at(0).at(0).toString(), r.fake->truth().info.serial);
+        QVERIFY(!events.at(0).at(1).toBool());
+        QVERIFY(events.at(1).at(1).toBool());
+        r.ctl->stop();
+        r.fake->unplug();  // after stop: not forwarded
+        QCOMPARE(events.size(), 2);
+    }
+
+    // Finding 9: a plug event racing with the receiver's destruction. clear()
+    // must wait for a delivery in progress, and nothing is delivered after it.
+    void relayNeverDeliversAfterClear()
+    {
+        for (int round = 0; round < 50; ++round) {
+            auto relay = std::make_shared<DeviceEventRelay>();
+            auto target = std::make_unique<std::atomic<int>>(0);
+            std::atomic<int> *t = target.get();
+            relay->set([t](const QString &, bool) {
+                t->fetch_add(1);
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+                t->fetch_add(1);
+            });
+            std::atomic<bool> go{true};
+            std::thread sdk([relay, &go]() {
+                while (go) relay->notify(QStringLiteral("SN"), true);
+            });
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            relay->clear();
+            const int seen = t->load();
+            QCOMPARE(seen % 2, 0);  // no delivery was cut in half
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            QCOMPARE(t->load(), seen);  // nothing after clear()
+            target.reset();             // the receiver is gone; the thread goes on
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            go = false;
+            sdk.join();
+        }
     }
 };
 

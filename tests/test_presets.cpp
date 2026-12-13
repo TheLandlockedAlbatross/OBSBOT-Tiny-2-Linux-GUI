@@ -10,6 +10,8 @@ using namespace obsbot;
 class TestPresets : public QObject {
     Q_OBJECT
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void saveGetClear()
     {
         QTemporaryDir dir;

@@ -68,12 +68,26 @@ TrackMode fromSdkMode(int mode, int sub)
 
 bool isTracking(TrackMode m)
 {
-    return m != TrackMode::Off && m != TrackMode::Unknown;
+    return m == TrackMode::Switching || isSelectable(m);
 }
 
 bool isSelectable(TrackMode m)
 {
-    return m != TrackMode::Unknown && m != TrackMode::Switching && m != TrackMode::Off;
+    switch (m) {
+    case TrackMode::FullBody:
+    case TrackMode::UpperBody:
+    case TrackMode::CloseUp:
+    case TrackMode::Headless:
+    case TrackMode::LowerBody:
+    case TrackMode::Group:
+    case TrackMode::Hand:
+    case TrackMode::Whiteboard:
+    case TrackMode::Desk: return true;
+    case TrackMode::Unknown:
+    case TrackMode::Off:
+    case TrackMode::Switching: break;
+    }
+    return false;
 }
 
 QString trackModeLabel(TrackMode m)

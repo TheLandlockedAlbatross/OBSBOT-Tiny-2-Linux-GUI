@@ -2,7 +2,9 @@
 // Latest-wins flow control for one command channel: at most one command is in
 // flight; while it runs, newer commands replace each other and only the last
 // one is sent when the in-flight one finishes. A slider drag therefore sends
-// as fast as the camera answers and never builds a backlog.
+// as fast as the camera answers and never builds a backlog. A replacement
+// inherits the replaced command's stopTrackingFirst, so coalescing never drops
+// the "turn tracking off first" step.
 
 #include "Command.h"
 
@@ -29,6 +31,7 @@ public:
     bool inFlight() const { return m_inFlight.has_value(); }
     quint64 inFlightId() const { return m_inFlight.value_or(0); }
     bool hasPending() const { return m_pending.has_value(); }
+    const std::optional<Command> &pending() const { return m_pending; }
     int replacedCount() const { return m_replaced; }
 
 private:

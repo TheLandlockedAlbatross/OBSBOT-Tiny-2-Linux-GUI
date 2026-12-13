@@ -9,6 +9,8 @@ using namespace obsbot;
 class TestTypes : public QObject {
     Q_OBJECT
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void zoomRatioMapsToOneToFour()
     {
         QCOMPARE(zoomFromRatio(0), 1.0);
@@ -65,6 +67,10 @@ private slots:
         QVERIFY(isSelectable(TrackMode::Desk));
         QVERIFY(!isSelectable(TrackMode::Switching));
         QVERIFY(!isSelectable(TrackMode::Off));
+        // Values from outside the enum (a corrupt settings file) are neither.
+        QVERIFY(!isSelectable(TrackMode(99)));
+        QVERIFY(!isSelectable(TrackMode(-1)));
+        QVERIFY(!isTracking(TrackMode(99)));
     }
     void labelsAreEnglishAndNonEmpty()
     {

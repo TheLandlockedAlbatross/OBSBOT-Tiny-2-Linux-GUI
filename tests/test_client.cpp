@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QtTest>
+#include <atomic>
 
 using namespace obsbot;
 
@@ -36,6 +37,8 @@ class TestClient : public QObject {
     };
 
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void searchingThenConnected()
     {
         FakeBackend::Options o;
@@ -197,8 +200,11 @@ private slots:
         QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
         r.client->setTracking(true);
         QTRY_COMPARE(r.fake->truth().mode, TrackMode::CloseUp);
+        r.fake->clearCalls();
         r.client->setTrackMode(TrackMode::Unknown);  // ignored
         r.client->setTrackMode(TrackMode::Switching);
+        QTest::qWait(100);
+        QCOMPARE(r.fake->setterCallCount(), 0);
     }
 
     void guardsExplainWhyNothingHappens()
@@ -296,7 +302,12 @@ private slots:
         r.client->setFov(Fov::Unknown);  // ignored
         r.client->stepZoom(0.5);
         QTRY_VERIFY(std::abs(r.fake->truth().zoom - 1.9) < 1e-9);
+        // refresh() re-reads at once: a change made behind the app's back shows up.
+        CameraState t = r.fake->truth();
+        t.zoom = 3.3;
+        r.fake->setTruth(t);
         r.client->refresh();
+        QTRY_COMPARE(r.client->deviceState().zoom, 3.3);
     }
 
     void unplugResetsAndReplugRecovers()
@@ -320,26 +331,126 @@ private slots:
 
     void shutdownIsQuickEvenWithSlowCamera()
     {
+        struct DyingFake : FakeBackend {
+            std::atomic<bool> *gone;
+            DyingFake(Options o, std::atomic<bool> *g) : FakeBackend(o), gone(g) {}
+            ~DyingFake() override { *gone = true; }
+        };
+        std::atomic<bool> backendGone{false};
         FakeBackend::Options o;
-        o.latencyMs = 2000;
-        auto rig = std::make_unique<Rig>(o);
-        rig->client->start();
-        QTest::qWait(100);  // the worker is now inside a 2 s call
+        o.latencyMs = 1000;
+        auto client = std::make_unique<CameraClient>(std::make_unique<DyingFake>(o, &backendGone));
+        client->start();
+        QTest::qWait(100);  // the worker is now inside a 1 s call (then another)
         QElapsedTimer t;
         t.start();
-        const bool clean = rig->client->shutdown(300);
+        const bool clean = client->shutdown(300);
         QVERIFY(t.elapsed() < 800);
         QVERIFY(!clean);  // stuck call: worker left behind, caller not blocked
-        QVERIFY(rig->client->shutdown());  // second call is a no-op
-        rig.reset();
-        QTest::qWait(2500);  // let the abandoned worker finish before the process ends
+        QVERIFY(client->shutdown());  // second call is a no-op
+        client.reset();
+        // The abandoned worker cleans up after itself once the call returns:
+        // controller and backend deleted on their own thread, thread ended.
+        QTRY_VERIFY_WITH_TIMEOUT(backendGone.load(), 5000);
+    }
+
+    void nothingReachesTheCameraAfterShutdown()
+    {
+        // The backend is deleted by shutdown(), so count its calls outside it.
+        struct CountingFake : FakeBackend {
+            std::atomic<int> *n;
+            explicit CountingFake(std::atomic<int> *c) : n(c) {}
+            Result setZoom(double z) override { ++*n; return FakeBackend::setZoom(z); }
+            Result aim(double y, double p) override { ++*n; return FakeBackend::aim(y, p); }
+        };
+        std::atomic<int> calls{0};
+        CameraClient client(std::make_unique<CountingFake>(&calls));
+        client.start();
+        QTRY_VERIFY(client.isConnected());
+        QVERIFY(client.shutdown());
+        client.setZoom(2);  // still "connected" as far as the UI knows
+        client.aim(5, 5);
+        QTest::qWait(100);
+        QCOMPARE(calls.load(), 0);
+    }
+
+    void stuckWorkerIsNotRespondingThenRecovers()
+    {
+        Rig r;
+        r.client->setStuckTimeoutMs(300);
+        r.startConnected();
+        QSignalSpy resp(r.client.get(), &CameraClient::respondingChanged);
+        QVERIFY(r.client->isResponding());
+        r.fake->setLatency(1200);
+        r.client->setZoom(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.client->isResponding(), 1500);
+        QCOMPARE(resp.first().at(0).toBool(), false);
+        QVERIFY(!r.client->isPending(CameraClient::FieldZoom));
+        r.fake->setLatency(0);
+        QTRY_VERIFY_WITH_TIMEOUT(r.client->isResponding(), 3000);
+        QTRY_COMPARE(r.client->deviceState().zoom, 3.0);  // the request still went through
+    }
+
+    void pendingAndConfirmedAreSeparate()
+    {
+        FakeBackend::Options o;
+        o.latencyMs = 100;
+        o.modeSwitchMs = 200;
+        Rig r(o);
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QCOMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Settled);
+        r.client->setZoom(3.0);
+        QCOMPARE(r.client->state().zoom, 3.0);          // shown
+        QCOMPARE(r.client->requestedState().zoom, 3.0);  // asked for
+        QCOMPARE(r.client->deviceState().zoom, 1.4);     // what the camera says
+        r.client->setTrackMode(TrackMode::Group);
+        QCOMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Starting);
+        QTRY_COMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Settled);
+        QCOMPARE(r.client->deviceState().mode, TrackMode::Group);
+        r.client->setTracking(false);
+        QCOMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Stopping);
+        QTRY_COMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Settled);
+        QTRY_COMPARE(r.client->deviceState().zoom, 3.0);
+    }
+
+    void refusalIsSignalled()
+    {
+        FakeBackend::Options o;
+        o.personInView = false;
+        Rig r(o);
+        r.startConnected();
+        QSignalSpy refused(r.client.get(), &CameraClient::trackingRefused);
+        r.client->setTrackMode(TrackMode::CloseUp);
+        QTRY_COMPARE(refused.size(), 1);
+        QCOMPARE(refused.first().at(0).value<TrackMode>(), TrackMode::CloseUp);
+        QCOMPARE(r.client->trackingPhase(), CameraClient::TrackingPhase::Settled);
+    }
+
+    void slowConfirmationIsNotARefusal()
+    {
+        // The camera takes a while but gets there, reporting "Switching" meanwhile.
+        FakeBackend::Options o;
+        o.modeSwitchMs = 1200;
+        Rig r(o);
+        r.startConnected();
+        QSignalSpy refused(r.client.get(), &CameraClient::trackingRefused);
+        r.client->setTrackMode(TrackMode::Group);
+        QTRY_COMPARE_WITH_TIMEOUT(r.client->deviceState().mode, TrackMode::Group, 4000);
+        QVERIFY(refused.isEmpty());
     }
 
     void shutdownBeforeStart()
     {
         Rig r;
-        QVERIFY(r.client->shutdown());
-        r.client->setZoom(2);  // no crash after shutdown
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        QVERIFY(r.client->shutdown());  // the backend is gone after this
+        QVERIFY(!r.client->isSearching());
+        r.client->setZoom(2);  // guarded: not connected, and says so
+        QCOMPARE(msgs.size(), 1);
+        QVERIFY(msgs.first().at(0).toString().contains("No camera is connected"));
     }
 };
 
