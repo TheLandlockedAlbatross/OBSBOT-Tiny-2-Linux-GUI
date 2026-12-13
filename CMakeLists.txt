@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.21)
+project(ObsbotClient VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(OBSBOT_WITH_SDK "Build the real camera backend against the vendor SDK" ON)
+option(OBSBOT_BUILD_TESTS "Build the unit tests" ON)
+option(OBSBOT_COVERAGE "Instrument core and UI code for coverage (gcov)" OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
+endif()
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Multimedia)
+
+if(OBSBOT_COVERAGE)
+    include(cmake/Coverage.cmake)
+endif()
+
+# ---- Core: camera model, worker, client. No SDK, no widgets. ---------------
+add_library(obsbot_core STATIC
+    src/core/CameraTypes.h src/core/CameraTypes.cpp
+    src/core/ICameraBackend.h
+    src/core/Command.h
+    src/core/FakeBackend.h src/core/FakeBackend.cpp
+    src/core/Coalescer.h src/core/Coalescer.cpp
+    src/core/CameraController.h src/core/CameraController.cpp
+    src/core/CameraClient.h src/core/CameraClient.cpp
+    src/core/PresetStore.h src/core/PresetStore.cpp
+)
+target_include_directories(obsbot_core PUBLIC src/core)
+target_link_libraries(obsbot_core PUBLIC Qt6::Core)
+
+# ---- UI: widgets, theme, preview. ------------------------------------------
+add_library(obsbot_ui STATIC
+    src/ui/Theme.h src/ui/Theme.cpp
+    src/ui/SegmentedControl.h src/ui/SegmentedControl.cpp
+    src/ui/AimPad.h src/ui/AimPad.cpp
+    src/ui/PreviewSource.h src/ui/PreviewSource.cpp
+    src/ui/FakePreviewSource.h src/ui/FakePreviewSource.cpp
+    src/ui/PreviewWidget.h src/ui/PreviewWidget.cpp
+    src/ui/Panels.h src/ui/Panels.cpp
+    src/ui/MainWindow.h src/ui/MainWindow.cpp
+    resources/resources.qrc
+)
+target_include_directories(obsbot_ui PUBLIC src/ui)
+target_link_libraries(obsbot_ui PUBLIC obsbot_core Qt6::Widgets Qt6::Multimedia)
+
+if(OBSBOT_COVERAGE)
+    obsbot_enable_coverage(obsbot_core)
+    obsbot_enable_coverage(obsbot_ui)
+endif()
+
+# ---- SDK backend -------------------------------------------------------------
+if(OBSBOT_WITH_SDK)
+    set(OBSBOT_SDK_DIR "${CMAKE_SOURCE_DIR}/../obsbot-linux/sdk" CACHE PATH
+        "OBSBOT SDK folder (contains include/ and linux/<arch>-release/)")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        set(OBSBOT_SDK_LIBDIR "${OBSBOT_SDK_DIR}/linux/arm64-release")
+    else()
+        set(OBSBOT_SDK_LIBDIR "${OBSBOT_SDK_DIR}/linux/x86_64-release")
+    endif()
+    if(NOT EXISTS "${OBSBOT_SDK_DIR}/include/dev/devs.hpp")
+        message(FATAL_ERROR "OBSBOT SDK not found at ${OBSBOT_SDK_DIR}. "
+                            "Pass -DOBSBOT_SDK_DIR=... or -DOBSBOT_WITH_SDK=OFF.")
+    endif()
+    find_library(OBSBOT_SDK_LIB NAMES dev PATHS "${OBSBOT_SDK_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
+
+    # Status mapping only reads SDK structs, so it needs the headers but not libdev.
+    add_library(obsbot_sdkmap STATIC src/sdk/SdkStatusMapping.h src/sdk/SdkStatusMapping.cpp)
+    target_include_directories(obsbot_sdkmap PUBLIC src/sdk "${OBSBOT_SDK_DIR}/include")
+    target_link_libraries(obsbot_sdkmap PUBLIC obsbot_core)
+
+    add_library(obsbot_sdk STATIC src/sdk/SdkBackend.h src/sdk/SdkBackend.cpp)
+    target_link_libraries(obsbot_sdk PUBLIC obsbot_sdkmap "${OBSBOT_SDK_LIB}")
+    target_compile_definitions(obsbot_sdk PUBLIC OBSBOT_HAVE_SDK=1)
+    if(OBSBOT_COVERAGE)
+        obsbot_enable_coverage(obsbot_sdkmap)
+    endif()
+endif()
+
+# ---- Application ----------------------------------------------------------
+add_executable(obsbot-client src/app/main.cpp)
+target_link_libraries(obsbot-client PRIVATE obsbot_ui)
+target_compile_definitions(obsbot-client PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+if(OBSBOT_WITH_SDK)
+    target_link_libraries(obsbot-client PRIVATE obsbot_sdk)
+    set_target_properties(obsbot-client PROPERTIES
+        BUILD_RPATH "${OBSBOT_SDK_LIBDIR}" INSTALL_RPATH "${OBSBOT_SDK_LIBDIR}")
+endif()
+if(OBSBOT_COVERAGE)
+    obsbot_enable_coverage(obsbot-client)
+endif()
+
+install(TARGETS obsbot-client DESTINATION bin)
+install(FILES resources/obsbot-client.desktop DESTINATION share/applications)
+
+# ---- Tests -------------------------------------------------------------------
+if(OBSBOT_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

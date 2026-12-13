@@ -1,0 +1,377 @@
+#include "CameraClient.h"
+
+#include <QElapsedTimer>
+#include <cmath>
+
+namespace obsbot {
+
+namespace {
+constexpr double kAimTolerance = 1.5;   // degrees
+constexpr double kZoomTolerance = 0.06; // 1x..4x units
+}
+
+CameraClient::CameraClient(std::unique_ptr<ICameraBackend> backend, QObject *parent)
+    : QObject(parent), m_thread(new QThread)
+{
+    qRegisterMetaType<obsbot::CameraState>();
+    qRegisterMetaType<obsbot::Command>();
+
+    auto mono = std::make_shared<QElapsedTimer>();
+    mono->start();
+    m_clock = [mono]() { return mono->elapsed(); };
+
+    m_thread->setObjectName(QStringLiteral("camera-worker"));
+    m_controller = new CameraController(std::move(backend));
+    m_controller->moveToThread(m_thread);
+    connect(m_controller, &CameraController::stateChanged, this, &CameraClient::onDeviceState, Qt::QueuedConnection);
+    connect(m_controller, &CameraController::commandFinished, this, &CameraClient::onCommandFinished,
+            Qt::QueuedConnection);
+
+    for (auto &ch : m_channels) ch.setSender([this](const Command &c) { dispatch(c); });
+
+    m_holdTimer.setInterval(250);
+    connect(&m_holdTimer, &QTimer::timeout, this, [this]() {
+        releaseHolds();
+        recompute();
+    });
+    m_searchTimer.setSingleShot(true);
+    connect(&m_searchTimer, &QTimer::timeout, this, &CameraClient::stateChanged);
+}
+
+CameraClient::~CameraClient()
+{
+    shutdown();
+}
+
+void CameraClient::start()
+{
+    if (m_started) return;
+    m_started = true;
+    m_startedAt = now();
+    m_thread->start();
+    QMetaObject::invokeMethod(m_controller, &CameraController::start, Qt::QueuedConnection);
+    m_holdTimer.start();
+    m_searchTimer.start(m_searchMs);
+}
+
+bool CameraClient::shutdown(int timeoutMs)
+{
+    if (m_stopped) return true;
+    m_stopped = true;
+    m_holdTimer.stop();
+    m_searchTimer.stop();
+    if (!m_thread->isRunning()) {
+        delete m_controller;
+        m_controller = nullptr;
+        delete m_thread;
+        m_thread = nullptr;
+        return true;
+    }
+    QMetaObject::invokeMethod(m_controller, &CameraController::stop, Qt::QueuedConnection);
+    m_thread->quit();
+    if (!m_thread->wait(timeoutMs)) {
+        // A camera call is stuck. Leave the worker (and its thread object)
+        // behind; the process is exiting. The thread ends on its own once the
+        // call returns, because its event loop has been told to quit.
+        m_controller = nullptr;
+        m_thread = nullptr;
+        return false;
+    }
+    delete m_controller;
+    m_controller = nullptr;
+    delete m_thread;
+    m_thread = nullptr;
+    return true;
+}
+
+bool CameraClient::isSearching() const
+{
+    if (m_everConnected || m_startedAt < 0) return false;
+    return now() - m_startedAt < m_searchMs;
+}
+
+void CameraClient::setPreferredFraming(TrackMode m)
+{
+    if (isSelectable(m)) m_preferred = m;
+}
+
+// ---- worker messages ----------------------------------------------------
+
+void CameraClient::onDeviceState(const CameraState &s)
+{
+    const bool wasConnected = m_device.connected;
+    m_device = s;
+    if (s.connected) m_everConnected = true;
+    if (isSelectable(s.mode)) m_preferred = s.mode;
+
+    if (wasConnected != s.connected) {
+        for (auto &ch : m_channels) ch.reset();
+        for (auto &h : m_holds) h = Hold{};
+        m_desired = s;
+        emit connectionChanged(s.connected);
+    }
+    releaseHolds();
+    recompute();
+}
+
+void CameraClient::onCommandFinished(const Command &cmd, bool ok, const QString &error)
+{
+    m_channels[cmd.channel()].finished(cmd.id);
+    if (!ok) {
+        for (auto &h : m_holds)
+            if (h.active && h.id == cmd.id) h.active = false;
+        if (!error.isEmpty()) emit message(error, true);
+    }
+    releaseHolds();
+    recompute();
+}
+
+// ---- holds (optimistic values) -------------------------------------------
+
+bool CameraClient::channelBusy(Command::Channel ch) const
+{
+    return m_channels[ch].inFlight() || m_channels[ch].hasPending();
+}
+
+bool CameraClient::matches(Field f) const
+{
+    switch (f) {
+    case FieldMode: return m_device.mode == m_desired.mode;
+    case FieldZoom: return m_device.zoomKnown && std::abs(m_device.zoom - m_desired.zoom) <= kZoomTolerance;
+    case FieldFov: return m_device.fov == m_desired.fov;
+    case FieldAim:
+        return m_device.gimbalKnown && std::abs(m_device.yaw - m_desired.yaw) <= kAimTolerance &&
+               std::abs(m_device.pitch - m_desired.pitch) <= kAimTolerance;
+    case FieldRun: return m_device.run == m_desired.run;
+    case FieldAutoZoom: return m_device.autoZoom == m_desired.autoZoom;
+    case FieldCount: break;
+    }
+    return true;
+}
+
+void CameraClient::releaseHolds()
+{
+    const qint64 t = now();
+    for (int f = 0; f < FieldCount; ++f) {
+        Hold &h = m_holds[f];
+        if (!h.active || channelBusy(h.channel)) continue;
+        if (matches(Field(f)) || t >= h.until) h.active = false;
+    }
+}
+
+void CameraClient::hold(Field f, quint64 id, int extraMs)
+{
+    Hold &h = m_holds[f];
+    h.active = true;
+    h.id = id;
+    h.until = now() + m_holdMs + extraMs;
+}
+
+void CameraClient::recompute()
+{
+    CameraState d = m_device;
+    if (m_holds[FieldMode].active) d.mode = m_desired.mode;
+    if (m_holds[FieldZoom].active) {
+        d.zoom = m_desired.zoom;
+        d.zoomKnown = true;
+    }
+    if (m_holds[FieldFov].active) d.fov = m_desired.fov;
+    if (m_holds[FieldAim].active) {
+        d.yaw = m_desired.yaw;
+        d.pitch = m_desired.pitch;
+        d.gimbalKnown = true;
+    }
+    if (m_holds[FieldRun].active) d.run = m_desired.run;
+    if (m_holds[FieldAutoZoom].active) d.autoZoom = m_desired.autoZoom;
+    m_display = d;
+    emit stateChanged();
+}
+
+// ---- sending ------------------------------------------------------------
+
+Command CameraClient::make(Command::Kind kind)
+{
+    Command c;
+    c.kind = kind;
+    c.id = m_nextId++;
+    return c;
+}
+
+void CameraClient::dispatch(const Command &cmd)
+{
+    emit commandSent(cmd);
+    if (!m_controller || m_stopped) return;
+    CameraController *ctl = m_controller;
+    QMetaObject::invokeMethod(ctl, [ctl, cmd]() { ctl->execute(cmd); }, Qt::QueuedConnection);
+}
+
+void CameraClient::submit(const Command &cmd)
+{
+    m_channels[cmd.channel()].submit(cmd);
+}
+
+bool CameraClient::guard(bool needsAwake)
+{
+    if (!m_device.connected) {
+        emit message(QStringLiteral("No camera is connected. Plug the OBSBOT in by USB; it is found automatically."),
+                     true);
+        return false;
+    }
+    if (needsAwake && m_display.run == RunState::Asleep) {
+        emit message(QStringLiteral("The camera is asleep. Press S (or Wake) first."), true);
+        return false;
+    }
+    return true;
+}
+
+int CameraClient::replacedCommandCount() const
+{
+    int n = 0;
+    for (const auto &c : m_channels) n += c.replacedCount();
+    return n;
+}
+
+// ---- requests -----------------------------------------------------------
+
+void CameraClient::setTrackMode(TrackMode m)
+{
+    if (m == TrackMode::Unknown || m == TrackMode::Switching) return;
+    if (!guard(true)) return;
+    Command c = make(Command::SetTrackMode);
+    c.mode = m;
+    m_desired.mode = m;
+    if (isSelectable(m)) m_preferred = m;
+    // Mode changes take the camera a second or two; hold a bit longer.
+    m_holds[FieldMode].channel = Command::ChMode;
+    hold(FieldMode, c.id, 2500);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::setTracking(bool on)
+{
+    setTrackMode(on ? m_preferred : TrackMode::Off);
+}
+
+void CameraClient::toggleTracking()
+{
+    setTracking(!isTracking(m_display.mode));
+}
+
+void CameraClient::setZoom(double zoom)
+{
+    if (!guard(true)) return;
+    Command c = make(Command::SetZoom);
+    c.value = clampZoom(zoom);
+    m_desired.zoom = c.value;
+    m_holds[FieldZoom].channel = Command::ChZoom;
+    hold(FieldZoom, c.id);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::stepZoom(double delta)
+{
+    setZoom((m_display.zoomKnown ? m_display.zoom : 1.0) + delta);
+}
+
+void CameraClient::setAutoZoom(bool on)
+{
+    if (!guard(true)) return;
+    Command c = make(Command::SetAutoZoom);
+    c.flag = on;
+    m_desired.autoZoom = on;
+    m_holds[FieldAutoZoom].channel = Command::ChAutoZoom;
+    hold(FieldAutoZoom, c.id);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::setFov(Fov fov)
+{
+    if (fov == Fov::Unknown || !guard(true)) return;
+    Command c = make(Command::SetFov);
+    c.fov = fov;
+    m_desired.fov = fov;
+    m_holds[FieldFov].channel = Command::ChFov;
+    hold(FieldFov, c.id);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::cycleFov()
+{
+    setFov(nextFov(m_display.fov));
+}
+
+void CameraClient::aim(double yaw, double pitch)
+{
+    if (!guard(true)) return;
+    Command c = make(Command::Aim);
+    c.value = clampYaw(yaw);
+    c.value2 = clampPitch(pitch);
+    if (isTracking(m_display.mode)) {
+        c.stopTrackingFirst = true;
+        m_desired.mode = TrackMode::Off;
+        m_holds[FieldMode].channel = Command::ChGimbal;
+        hold(FieldMode, c.id, 2500);
+        emit message(QStringLiteral("Tracking is off while you aim by hand. Press T to turn it back on."), false);
+    }
+    m_desired.yaw = c.value;
+    m_desired.pitch = c.value2;
+    m_holds[FieldAim].channel = Command::ChGimbal;
+    hold(FieldAim, c.id);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::nudgeAim(double dYaw, double dPitch)
+{
+    const double y = m_display.gimbalKnown ? m_display.yaw : 0.0;
+    const double p = m_display.gimbalKnown ? m_display.pitch : 0.0;
+    aim(y + dYaw, p + dPitch);
+}
+
+void CameraClient::recentre()
+{
+    if (!guard(true)) return;
+    Command c = make(Command::Recentre);
+    if (isTracking(m_display.mode)) {
+        c.stopTrackingFirst = true;
+        m_desired.mode = TrackMode::Off;
+        m_holds[FieldMode].channel = Command::ChGimbal;
+        hold(FieldMode, c.id, 2500);
+        emit message(QStringLiteral("Tracking is off so the camera can stay centred. Press T to turn it back on."),
+                     false);
+    }
+    m_desired.yaw = 0;
+    m_desired.pitch = 0;
+    m_holds[FieldAim].channel = Command::ChGimbal;
+    hold(FieldAim, c.id, 1500);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::setAwake(bool awake)
+{
+    if (!guard(false)) return;
+    Command c = make(Command::SetAwake);
+    c.flag = awake;
+    m_desired.run = awake ? RunState::Awake : RunState::Asleep;
+    m_holds[FieldRun].channel = Command::ChRun;
+    hold(FieldRun, c.id, 3000);
+    submit(c);
+    recompute();
+}
+
+void CameraClient::toggleAwake()
+{
+    setAwake(m_display.run == RunState::Asleep);
+}
+
+void CameraClient::refresh()
+{
+    submit(make(Command::Refresh));
+}
+
+}  // namespace obsbot

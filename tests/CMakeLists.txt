@@ -1,0 +1,23 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+function(obsbot_add_test name)
+    add_executable(${name} ${name}.cpp ${ARGN})
+    target_link_libraries(${name} PRIVATE obsbot_ui Qt6::Test)
+    if(OBSBOT_COVERAGE)
+        obsbot_enable_coverage(${name})
+    endif()
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+endfunction()
+
+obsbot_add_test(test_types)
+obsbot_add_test(test_coalescer)
+obsbot_add_test(test_controller)
+obsbot_add_test(test_client)
+obsbot_add_test(test_presets)
+obsbot_add_test(test_mainwindow)
+
+if(OBSBOT_WITH_SDK)
+    obsbot_add_test(test_sdkmapping)
+    target_link_libraries(test_sdkmapping PRIVATE obsbot_sdkmap)
+endif()

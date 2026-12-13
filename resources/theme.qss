@@ -1,0 +1,321 @@
+/* obsbot-client theme. Colours are @tokens from src/ui/Theme.cpp. */
+
+QWidget {
+    color: @text;
+    background: transparent;
+    outline: 0;
+}
+
+QMainWindow, QWidget#Root {
+    background: @bg;
+}
+
+/* ---- header / footer ---- */
+QWidget#Header {
+    background: @bg;
+    border-bottom: 1px solid @border;
+}
+QLabel#Model {
+    font-size: 15px;
+    font-weight: 600;
+}
+QLabel#Firmware {
+    color: @muted;
+}
+QWidget#Footer {
+    background: @bg;
+    border-top: 1px solid @border;
+}
+QLabel#Message {
+    color: @muted;
+}
+QLabel#Message[error="true"] {
+    color: @accentText;
+    font-weight: 600;
+}
+
+/* status pills */
+QLabel[role="pill"] {
+    border: 1px solid @border;
+    border-radius: 10px;
+    padding: 1px 9px;
+    font-size: 12px;
+    color: @muted;
+    background: transparent;
+    max-height: 20px;
+}
+QLabel[role="pill"][tone="on"] {
+    color: #ffffff;
+    background: @accent;
+    border-color: @accent;
+}
+QLabel[role="pill"][tone="ok"] {
+    color: @text;
+    border-color: #3a3a40;
+}
+QLabel[role="pill"][tone="bad"] {
+    color: @accentText;
+    border-color: @accentPressed;
+    background: @accentDeep;
+}
+
+/* ---- cards ---- */
+QFrame#Card {
+    background: @surface;
+    border: 1px solid @border;
+    border-radius: 10px;
+}
+QLabel[role="cardTitle"] {
+    color: @muted;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+QLabel[role="cardNote"] {
+    color: @muted;
+    font-size: 12px;
+}
+QLabel[role="cardNote"][pending="true"] {
+    color: @accentText;
+}
+QLabel[role="value"] {
+    font-size: 15px;
+    font-weight: 600;
+}
+QLabel[role="hint"] {
+    color: @muted;
+    font-size: 12px;
+}
+
+/* ---- buttons ---- */
+QPushButton {
+    background: @surface2;
+    border: 1px solid @border;
+    border-radius: 7px;
+    padding: 6px 12px;
+    min-height: 20px;
+}
+QPushButton:hover {
+    background: @surface3;
+    border-color: #3a3a40;
+}
+QPushButton:pressed {
+    background: @accentDeep;
+    border-color: @accentPressed;
+}
+QPushButton:checked {
+    background: @accent;
+    border-color: @accent;
+    color: #ffffff;
+}
+QPushButton:checked:hover {
+    background: @accentHover;
+}
+QPushButton:disabled {
+    color: @dim;
+    background: @surface;
+    border-color: @surface2;
+}
+QPushButton:checked:disabled {
+    background: @accentDeep;
+    border-color: @accentDeep;
+    color: @muted;
+}
+
+/* the big tracking switch */
+QPushButton[role="primary"] {
+    min-height: 40px;
+    font-size: 15px;
+    font-weight: 700;
+    border-radius: 9px;
+}
+/* wake / sleep in the header */
+QPushButton[role="power"][asleep="true"] {
+    background: @accent;
+    border-color: @accent;
+    color: #ffffff;
+    font-weight: 700;
+}
+QPushButton[role="power"][asleep="true"]:hover {
+    background: @accentHover;
+}
+QPushButton[role="segment"] {
+    padding: 6px 8px;
+}
+QPushButton[role="ghost"] {
+    background: transparent;
+    border-color: transparent;
+    color: @muted;
+}
+QPushButton[role="ghost"]:hover {
+    color: @text;
+    background: @surface2;
+}
+QPushButton[role="ghost"]:checked {
+    color: @accentText;
+    background: transparent;
+    border-color: transparent;
+}
+/* view toggles (preview, mirror, save mode): quieter than camera actions */
+QPushButton[role="toggle"] {
+    background: transparent;
+    color: @muted;
+    padding: 5px 10px;
+}
+QPushButton[role="toggle"]:hover {
+    background: @surface2;
+    color: @text;
+}
+QPushButton[role="toggle"]:checked {
+    background: @accentDeep;
+    border-color: @accentPressed;
+    color: @text;
+}
+QPushButton[role="toggle"]:checked:hover {
+    background: #3a1215;
+}
+QPushButton[role="preset"] {
+    padding: 6px 6px;
+    text-align: center;
+}
+QFrame#Bar {
+    background: @surface;
+    border: 1px solid @border;
+    border-radius: 10px;
+}
+QPushButton[role="preset"][empty="true"] {
+    color: @muted;
+}
+
+/* ---- slider ---- */
+QSlider::groove:horizontal {
+    height: 4px;
+    background: @surface3;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: @accent;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal:disabled {
+    background: @dim;
+}
+QSlider::handle:horizontal {
+    background: #ffffff;
+    width: 16px;
+    height: 16px;
+    margin: -6px 0;
+    border-radius: 8px;
+}
+QSlider::handle:horizontal:disabled {
+    background: @dim;
+}
+
+/* ---- combo ---- */
+QComboBox {
+    background: @surface2;
+    border: 1px solid @border;
+    border-radius: 7px;
+    padding: 5px 10px;
+    min-height: 20px;
+}
+QComboBox:hover {
+    background: @surface3;
+}
+QComboBox[active="true"] {
+    border-color: @accent;
+    color: @accentText;
+}
+QComboBox:disabled {
+    color: @dim;
+    background: @surface;
+}
+QComboBox::drop-down {
+    border: 0;
+    width: 22px;
+}
+QComboBox::down-arrow {
+    image: url(:/chevron.svg);
+    width: 10px;
+    height: 10px;
+}
+QComboBox QAbstractItemView {
+    background: @surface2;
+    border: 1px solid @border;
+    selection-background-color: @accent;
+    selection-color: #ffffff;
+    outline: 0;
+}
+
+/* ---- check box ---- */
+QCheckBox {
+    spacing: 8px;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid #45454c;
+    background: @surface2;
+}
+QCheckBox::indicator:checked {
+    background: @accent;
+    border-color: @accent;
+    image: url(:/check.svg);
+}
+QCheckBox::indicator:indeterminate {
+    background: @surface2;
+    border: 1px dashed @muted;
+}
+QCheckBox:disabled {
+    color: @dim;
+}
+
+/* ---- scroll ---- */
+QScrollArea, QScrollArea > QWidget > QWidget {
+    background: transparent;
+    border: 0;
+}
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: transparent;
+    width: 8px;
+    height: 8px;
+    margin: 0;
+}
+QScrollBar::handle {
+    background: @surface3;
+    border-radius: 4px;
+    min-height: 24px;
+    min-width: 24px;
+}
+QScrollBar::handle:hover {
+    background: #3a3a40;
+}
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
+    background: none;
+    border: 0;
+    width: 0;
+    height: 0;
+}
+
+QToolTip {
+    background: @surface2;
+    color: @text;
+    border: 1px solid @border;
+    padding: 4px 6px;
+}
+
+/* shortcut sheet */
+QFrame#Help {
+    background: rgba(12, 12, 13, 240);
+    border: 1px solid @border;
+    border-radius: 12px;
+}
+QLabel[role="key"] {
+    color: #ffffff;
+    background: @surface3;
+    border: 1px solid #3a3a40;
+    border-radius: 5px;
+    padding: 1px 7px;
+    font-weight: 600;
+}

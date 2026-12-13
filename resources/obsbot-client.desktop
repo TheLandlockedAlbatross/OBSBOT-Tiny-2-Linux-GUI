@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OBSBOT Client
+Comment=Control an OBSBOT Tiny 2 webcam
+Exec=obsbot-client
+Icon=camera-web
+Terminal=false
+Categories=AudioVideo;Video;
