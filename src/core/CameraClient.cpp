@@ -86,7 +86,8 @@ bool CameraClient::shutdown(int timeoutMs)
 
 bool CameraClient::isSearching() const
 {
-    if (m_everConnected || m_startedAt < 0) return false;
+    if (m_everConnected || m_stopped) return false;
+    if (m_startedAt < 0) return true;  // about to start looking
     return now() - m_startedAt < m_searchMs;
 }
 

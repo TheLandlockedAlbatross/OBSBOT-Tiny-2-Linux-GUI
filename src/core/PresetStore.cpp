@@ -54,10 +54,11 @@ Preset PresetStore::fromState(const CameraState &s)
 QString PresetStore::describe(const Preset &p)
 {
     if (!p.set) return QStringLiteral("Empty");
-    return QStringLiteral("%1° %2° %3×")
-        .arg(qRound(p.yaw))
-        .arg(qRound(p.pitch))
-        .arg(p.zoom, 0, 'f', 1);
+    auto deg = [](double v) {
+        const int n = qRound(v);
+        return n < 0 ? QStringLiteral("−%1°").arg(-n) : QStringLiteral("%1°").arg(n);
+    };
+    return QStringLiteral("%1 %2 %3×").arg(deg(p.yaw), deg(p.pitch), QString::number(p.zoom, 'f', 1));
 }
 
 }  // namespace obsbot

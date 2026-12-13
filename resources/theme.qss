@@ -1,4 +1,4 @@
-/* obsbot-client theme. Colours are @tokens from src/ui/Theme.cpp. */
+/* obsbot-client theme. Colour tokens (at-sign + name) come from src/ui/Theme.cpp. */
 
 QWidget {
     color: @text;

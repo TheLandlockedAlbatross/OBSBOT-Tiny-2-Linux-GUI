@@ -41,7 +41,7 @@ public:
     bool isConnected() const { return m_device.connected; }
     bool isPending(Field f) const { return m_holds[f].active; }
     bool isSearching() const;
-    bool canControl() const { return m_device.connected && m_device.run != RunState::Asleep; }
+    bool canControl() const { return m_device.connected && m_display.run != RunState::Asleep; }
 
     TrackMode preferredFraming() const { return m_preferred; }
     void setPreferredFraming(TrackMode m);
