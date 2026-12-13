@@ -96,13 +96,16 @@ cd build && QT_QPA_PLATFORM=offscreen ctest --output-on-failure
 cmake -S . -B build-cov -DOBSBOT_COVERAGE=ON -DCMAKE_BUILD_TYPE=Debug && cmake --build build-cov -j && cmake --build build-cov --target coverage
 ```
 
-The coverage target runs the tests and summarises line coverage with gcov and
-`scripts/coverage.py` (gcovr and lcov are not needed; if gcovr is on PATH a
-`coverage-html` target is added).
+The coverage target runs the tests and summarises line and branch coverage
+with gcov and `scripts/coverage.py` (gcovr and lcov are not needed; if gcovr is
+on PATH a `coverage-html` target is added). Every file under `src/` counts,
+including ones no test runs (`main.cpp`, and `SdkBackend.cpp`, which needs the
+camera); the headline total leaves out the test doubles `FakeBackend` and
+`FakePreviewSource`. Every test fails on an unexpected Qt warning.
 
 `build/tests/hw_smoke` drives the real camera (tracking off/group/human,
-aim, a coalesced drag, recentre, zoom, sleep/wake) and puts pan, tilt and zoom
-back. It does not touch boot mode, auto-sleep, field of view or auto-zoom.
+aim, a coalesced drag, recentre, zoom, sleep/wake) and puts tracking mode, pan,
+tilt, zoom and sleep state back. It does not touch boot mode, auto-sleep, field of view or auto-zoom.
 Register it with CTest via `-DOBSBOT_HW_TESTS=ON`.
 
 ## Not in phase 1
