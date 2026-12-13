@@ -31,7 +31,7 @@ public:
     // (checked against a real Tiny 2), so "right" on screen is negative yaw
     // unless the preview is mirrored.
     static constexpr int kYawSignUnmirrored = -1;
-    static constexpr int kNarrowWidth = 900;
+    static constexpr int kNarrowWidth = 980;
 
     void showMessage(const QString &text, bool error);
     void setPreviewOn(bool on);

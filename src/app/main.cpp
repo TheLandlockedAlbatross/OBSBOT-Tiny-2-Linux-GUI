@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QLockFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -56,8 +57,10 @@ int main(int argc, char **argv)
                                 QStringLiteral("ms"));
     QCommandLineOption noPreviewOpt(QStringLiteral("no-preview"), QStringLiteral("Start with the preview off."));
     QCommandLineOption quitOpt(QStringLiteral("quit-after"), QStringLiteral("Quit after this long (ms)."), QStringLiteral("ms"));
+    QCommandLineOption stallOpt(QStringLiteral("watch-stalls"),
+                                QStringLiteral("Report UI-thread stalls longer than 50 ms on stderr."));
     QCommandLineOption settingsOpt(QStringLiteral("settings"), QStringLiteral("Settings file to use."), QStringLiteral("path"));
-    cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt});
+    cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt, stallOpt});
     cli.process(app);
 
     const bool fake = cli.isSet(fakeOpt);
@@ -171,7 +174,31 @@ int main(int argc, char **argv)
     }
     if (cli.isSet(quitOpt)) QTimer::singleShot(cli.value(quitOpt).toInt(), &window, &QWidget::close);
 
+    // Responsiveness check: a 10 ms timer on the UI thread; any gap well beyond
+    // that means the UI thread was busy.
+    QTimer stallTimer;
+    QElapsedTimer stallClock;
+    qint64 stallLast = 0, stallWorst = 0;
+    int stallCount = 0;
+    if (cli.isSet(stallOpt)) {
+        stallClock.start();
+        QObject::connect(&stallTimer, &QTimer::timeout, &app, [&]() {
+            const qint64 now = stallClock.elapsed();
+            const qint64 gap = now - stallLast;
+            stallLast = now;
+            if (gap > 60) {
+                ++stallCount;
+                std::fprintf(stderr, "obsbot-client: UI thread stalled %lld ms at %lld ms\n", (long long)gap, (long long)now);
+            }
+            stallWorst = std::max(stallWorst, gap);
+        });
+        stallTimer.start(10);
+    }
+
     int rc = app.exec();
+    if (cli.isSet(stallOpt))
+        std::fprintf(stderr, "obsbot-client: worst UI-thread gap %lld ms, %d stalls over 60 ms\n", (long long)stallWorst,
+                     stallCount);
     if (shotResult) rc = shotResult;
 
     // Orderly shutdown: release the video, stop the worker, save settings.

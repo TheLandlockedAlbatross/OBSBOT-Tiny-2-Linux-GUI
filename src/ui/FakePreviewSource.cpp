@@ -41,7 +41,9 @@ void FakePreviewSource::tick()
         return;
     }
     if (status() != Status::Live) setStatus(Status::Live);
-    emit frameReady(QVideoFrame(render(s, QSize(960, 540))));
+    QSize size(960, 540);
+    size.scale(m_target.boundedTo(QSize(960, 540)), Qt::KeepAspectRatio);
+    emit imageReady(render(s, size.isEmpty() ? QSize(960, 540) : size));
 }
 
 QImage FakePreviewSource::render(const obsbot::CameraState &s, const QSize &size)

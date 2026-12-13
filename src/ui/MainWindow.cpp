@@ -70,7 +70,8 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
     });
     connect(m_presets, &PresetsBar::message, this, &MainWindow::showMessage);
     if (m_source) {
-        connect(m_source, &PreviewSource::frameReady, m_preview, &PreviewWidget::setFrame);
+        connect(m_source, &PreviewSource::imageReady, m_preview, &PreviewWidget::setImage);
+        connect(m_preview, &PreviewWidget::resized, m_source, &PreviewSource::setTargetSize);
         connect(m_source, &PreviewSource::statusChanged, this, [this]() {
             if (m_source->status() != PreviewSource::Status::Live) m_preview->clearFrame();
             updateOverlay();

@@ -3,7 +3,6 @@
 // plain-words overlay when there is no picture, and small status chips.
 
 #include <QImage>
-#include <QVideoFrame>
 #include <QWidget>
 
 class PreviewWidget : public QWidget {
@@ -11,9 +10,9 @@ class PreviewWidget : public QWidget {
 public:
     explicit PreviewWidget(QWidget *parent = nullptr);
 
-    void setFrame(const QVideoFrame &frame);
+    void setImage(const QImage &image);
     void clearFrame();
-    bool hasFrame() const { return m_frame.isValid() || !m_image.isNull(); }
+    bool hasFrame() const { return !m_image.isNull(); }
     void setMirrored(bool on);
     bool isMirrored() const { return m_mirrored; }
     void setOverlay(const QString &title, const QString &detail);
@@ -23,14 +22,17 @@ public:
     QSize sizeHint() const override { return {800, 450}; }
     QSize minimumSizeHint() const override { return {240, 135}; }
 
+signals:
+    void resized(const QSize &size);
+
 protected:
     void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *e) override;
 
 private:
     void drawChip(QPainter &p, const QPointF &at, const QString &text, bool accent, bool bottom);
 
-    QVideoFrame m_frame;
-    QImage m_image;  // converted m_frame, or empty until painted
+    QImage m_image;
     bool m_mirrored = true;
     QString m_title, m_detail;
     QString m_chipTop, m_chipBottom;

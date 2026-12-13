@@ -3,6 +3,7 @@
 #include <QCamera>
 #include <QMediaCaptureSession>
 #include <QMediaDevices>
+#include <QThread>
 #include <QVideoSink>
 #include <cmath>
 
@@ -14,9 +15,69 @@ void PreviewSource::setStatus(Status s, const QString &error)
     emit statusChanged();
 }
 
-CameraPreviewSource::CameraPreviewSource(const QString &match, QObject *parent)
-    : PreviewSource(parent), m_match(match), m_devices(new QMediaDevices(this))
+QImage FrameConverter::convert(const QVideoFrame &frame, const QSize &target)
 {
+    QImage img = frame.toImage();
+    if (img.isNull() || target.isEmpty()) return img;
+    if (img.width() > target.width() || img.height() > target.height())
+        img = img.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return img;
+}
+
+void FrameConverter::process(const QVideoFrame &frame, const QSize &target, quint64 generation)
+{
+    emit done(convert(frame, target), generation);
+}
+
+CaptureWorker::~CaptureWorker()
+{
+    close();
+}
+
+void CaptureWorker::open(const QCameraDevice &dev)
+{
+    close();
+    m_camera = new QCamera(dev, this);
+    const QCameraFormat fmt = CameraPreviewSource::pickFormat(dev.videoFormats());
+    if (!fmt.isNull()) m_camera->setCameraFormat(fmt);
+    m_session = new QMediaCaptureSession(this);
+    m_sink = new QVideoSink(this);
+    m_session->setCamera(m_camera);
+    m_session->setVideoSink(m_sink);
+    connect(m_sink, &QVideoSink::videoFrameChanged, this, &CaptureWorker::frame);
+    connect(m_camera, &QCamera::errorOccurred, this, [this](QCamera::Error, const QString &text) { emit failed(text); });
+    m_camera->start();
+}
+
+void CaptureWorker::close()
+{
+    if (m_camera) m_camera->stop();
+    delete m_session;
+    m_session = nullptr;
+    delete m_camera;
+    m_camera = nullptr;
+    delete m_sink;
+    m_sink = nullptr;
+}
+
+CameraPreviewSource::CameraPreviewSource(const QString &match, QObject *parent)
+    : PreviewSource(parent), m_match(match), m_devices(new QMediaDevices(this)),
+      m_convThread(new QThread(this)), m_converter(new FrameConverter),
+      m_capThread(new QThread(this)), m_worker(new CaptureWorker)
+{
+    m_convThread->setObjectName(QStringLiteral("preview-convert"));
+    m_converter->moveToThread(m_convThread);
+    connect(m_convThread, &QThread::finished, m_converter, &QObject::deleteLater);
+    connect(m_converter, &FrameConverter::done, this, &CameraPreviewSource::onConverted, Qt::QueuedConnection);
+    m_convThread->start();
+
+    m_capThread->setObjectName(QStringLiteral("preview-capture"));
+    m_worker->moveToThread(m_capThread);
+    connect(m_capThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    connect(m_worker, &CaptureWorker::frame, this, &CameraPreviewSource::onFrame, Qt::QueuedConnection);
+    connect(m_worker, &CaptureWorker::failed, this, &CameraPreviewSource::onFailed, Qt::QueuedConnection);
+    m_capThread->start();
+
     connect(m_devices, &QMediaDevices::videoInputsChanged, this, &CameraPreviewSource::onDevicesChanged);
     m_retry.setInterval(3000);
     connect(&m_retry, &QTimer::timeout, this, [this]() {
@@ -27,6 +88,44 @@ CameraPreviewSource::CameraPreviewSource(const QString &match, QObject *parent)
 CameraPreviewSource::~CameraPreviewSource()
 {
     teardown();
+    m_capThread->quit();
+    m_capThread->wait(2000);
+    m_convThread->quit();
+    m_convThread->wait(2000);
+}
+
+void CameraPreviewSource::onFailed(const QString &text)
+{
+    if (!m_open) return;
+    const bool busy = text.contains(QLatin1String("busy"), Qt::CaseInsensitive);
+    setStatus(Status::Error, busy ? QStringLiteral("Another app is using the camera's video.")
+                                  : QStringLiteral("The video could not be opened (%1).").arg(text));
+}
+
+void CameraPreviewSource::onFrame(const QVideoFrame &f)
+{
+    if (!f.isValid() || !m_open) return;
+    if (status() != Status::Live) setStatus(Status::Live);
+    if (m_converting) {
+        m_pendingFrame = f;  // latest wins; older frames are dropped
+        return;
+    }
+    m_converting = true;
+    const quint64 gen = m_generation;
+    const QSize target = m_target;
+    FrameConverter *conv = m_converter;
+    QMetaObject::invokeMethod(conv, [conv, f, target, gen]() { conv->process(f, target, gen); }, Qt::QueuedConnection);
+}
+
+void CameraPreviewSource::onConverted(const QImage &image, quint64 generation)
+{
+    m_converting = false;
+    if (generation == m_generation && m_active && m_open && !image.isNull()) emit imageReady(image);
+    if (m_pendingFrame.isValid()) {
+        QVideoFrame next = m_pendingFrame;
+        m_pendingFrame = QVideoFrame();
+        onFrame(next);
+    }
 }
 
 QCameraDevice CameraPreviewSource::findDevice() const
@@ -72,15 +171,10 @@ void CameraPreviewSource::setActive(bool on)
 
 void CameraPreviewSource::teardown()
 {
-    if (m_camera) {
-        m_camera->stop();
-        delete m_session;
-        m_session = nullptr;
-        delete m_camera;
-        m_camera = nullptr;
-    }
-    delete m_sink;
-    m_sink = nullptr;
+    ++m_generation;
+    m_pendingFrame = QVideoFrame();
+    if (m_open) QMetaObject::invokeMethod(m_worker, &CaptureWorker::close, Qt::QueuedConnection);
+    m_open = false;
     m_device = {};
 }
 
@@ -93,30 +187,14 @@ void CameraPreviewSource::tryStart()
         setStatus(Status::NoCamera);
         return;
     }
-    if (m_camera && dev.id() == m_device.id() && status() != Status::Error) return;
+    if (m_open && dev.id() == m_device.id() && status() != Status::Error) return;
 
     teardown();
     m_device = dev;
-    m_camera = new QCamera(dev);
-    const QCameraFormat fmt = pickFormat(dev.videoFormats());
-    if (!fmt.isNull()) m_camera->setCameraFormat(fmt);
-    m_session = new QMediaCaptureSession;
-    m_sink = new QVideoSink;
-    m_session->setCamera(m_camera);
-    m_session->setVideoSink(m_sink);
-
-    connect(m_sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &f) {
-        if (!f.isValid()) return;
-        if (status() != Status::Live) setStatus(Status::Live);
-        emit frameReady(f);
-    });
-    connect(m_camera, &QCamera::errorOccurred, this, [this](QCamera::Error, const QString &text) {
-        const bool busy = text.contains(QLatin1String("busy"), Qt::CaseInsensitive);
-        setStatus(Status::Error, busy ? QStringLiteral("Another app is using the camera's video.")
-                                      : QStringLiteral("The video could not be opened (%1).").arg(text));
-    });
+    m_open = true;
     setStatus(Status::Starting);
-    m_camera->start();
+    CaptureWorker *w = m_worker;
+    QMetaObject::invokeMethod(w, [w, dev]() { w->open(dev); }, Qt::QueuedConnection);
 }
 
 void CameraPreviewSource::onDevicesChanged()
@@ -126,7 +204,7 @@ void CameraPreviewSource::onDevicesChanged()
     if (dev.isNull()) {
         teardown();
         setStatus(Status::NoCamera);
-    } else if (!m_camera || dev.id() != m_device.id()) {
+    } else if (!m_open || dev.id() != m_device.id()) {
         tryStart();
     }
 }

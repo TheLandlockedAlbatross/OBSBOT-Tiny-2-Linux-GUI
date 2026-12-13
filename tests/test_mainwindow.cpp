@@ -5,6 +5,7 @@
 #include "FakePreviewSource.h"
 #include "MainWindow.h"
 #include "Panels.h"
+#include "PreviewSource.h"
 #include "PreviewWidget.h"
 #include "SegmentedControl.h"
 #include "Theme.h"
@@ -16,6 +17,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QSlider>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -384,11 +386,36 @@ private slots:
         QCOMPARE(FakePreviewSource::render(s, QSize(16, 9)).pixelColor(1, 1), QColor(6, 6, 7));
     }
 
+    void converterScalesFrames()
+    {
+        QImage src(1280, 720, QImage::Format_RGB32);
+        src.fill(Qt::red);
+        const QImage out = FrameConverter::convert(QVideoFrame(src), QSize(640, 640));
+        QCOMPARE(out.size(), QSize(640, 360));
+        QCOMPARE(FrameConverter::convert(QVideoFrame(src), QSize()).size(), QSize(1280, 720));
+        QVERIFY(FrameConverter::convert(QVideoFrame(), QSize(10, 10)).isNull());
+        FrameConverter conv;
+        QSignalSpy done(&conv, &FrameConverter::done);
+        conv.process(QVideoFrame(src), QSize(320, 320), 7);
+        QCOMPARE(done.size(), 1);
+        QCOMPARE(done.first().at(1).toULongLong(), 7ull);
+    }
+
+    void cameraPreviewWithoutCameraSaysSo()
+    {
+        CameraPreviewSource src(QStringLiteral("no-such-camera-name"));
+        src.setActive(true);
+        QCOMPARE(src.status(), PreviewSource::Status::NoCamera);
+        src.setActive(false);
+        QCOMPARE(src.status(), PreviewSource::Status::Off);
+        QVERIFY(!CameraPreviewSource::pickFormat({}).isNull() == false);
+    }
+
     void previewWidgetPaints()
     {
         PreviewWidget w;
         w.resize(320, 180);
-        w.setFrame(QVideoFrame(QImage(64, 36, QImage::Format_RGB32)));
+        w.setImage(QImage(64, 36, QImage::Format_RGB32));
         w.setChips("TRACKING", true, "2.0×");
         w.setMirrored(false);
         QVERIFY(!w.grab().isNull());

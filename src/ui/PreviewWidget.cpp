@@ -4,6 +4,7 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QResizeEvent>
 
 PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent)
 {
@@ -11,18 +12,22 @@ PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
-void PreviewWidget::setFrame(const QVideoFrame &frame)
+void PreviewWidget::setImage(const QImage &image)
 {
-    m_frame = frame;
-    m_image = QImage();
+    m_image = image;
     update();
 }
 
 void PreviewWidget::clearFrame()
 {
-    m_frame = QVideoFrame();
     m_image = QImage();
     update();
+}
+
+void PreviewWidget::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    emit resized(size() * devicePixelRatioF());
 }
 
 void PreviewWidget::setMirrored(bool on)
@@ -77,8 +82,6 @@ void PreviewWidget::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::SmoothPixmapTransform);
     p.setRenderHint(QPainter::Antialiasing);
     p.fillRect(rect(), QColor(0, 0, 0));
-
-    if (m_image.isNull() && m_frame.isValid()) m_image = m_frame.toImage();
 
     QRectF target;
     if (!m_image.isNull()) {
