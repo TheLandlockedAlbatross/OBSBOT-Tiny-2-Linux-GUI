@@ -49,6 +49,9 @@ public:
     bool holdsVideo() const { return m_status == Status::Starting || m_status == Status::Live; }
     // Opening failed because another app is using the camera's video.
     bool videoBusy() const { return m_status == Status::Error && m_busy; }
+    // How many matching cameras were seen when the video was last opened; with
+    // two or more, the picture may not be the camera being controlled.
+    virtual int matchingDevices() const { return 1; }
 
 signals:
     void imageReady(const QImage &image);
@@ -160,7 +163,7 @@ public:
     static QCameraFormat pickFormat(const QList<QCameraFormat> &formats);
     // How many Tiny 2 video devices were seen at the last start (2+ means the
     // preview may not show the camera being controlled).
-    int matchingDevices() const { return m_matches; }
+    int matchingDevices() const override { return m_matches; }
 
 protected:
     void run(bool on) override;

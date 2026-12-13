@@ -98,7 +98,7 @@ private slots:
         r.connected();
         QCOMPARE(r.win->connectionPill()->text(), QStringLiteral("Connected"));
         QTRY_COMPARE(r.win->trackingPill()->text(), QStringLiteral("Tracking · Upper body"));
-        QVERIFY(r.win->trackingCard()->toggle()->isChecked());
+        QCOMPARE(r.win->trackingCard()->toggle()->look(), SwitchButton::Look::On);
         QCOMPARE(r.win->trackingCard()->framing()->current(), int(TrackMode::UpperBody));
         QTRY_VERIFY(r.win->previewWidget()->overlayTitle().isEmpty());
         QVERIFY(r.win->previewWidget()->hasFrame());
@@ -173,14 +173,14 @@ private slots:
         QTRY_COMPARE(r.fake->truth().yaw, 0.0);
         QTRY_COMPARE(r.fake->truth().pitch, 0.0);
 
-        r.key(Qt::Key_S);
+        r.key(Qt::Key_S, Qt::ShiftModifier);
         QTRY_COMPARE(r.fake->truth().run, RunState::Asleep);
         QTRY_COMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("Camera is asleep"));
         QCOMPARE(r.win->powerButton()->text(), QStringLiteral("Wake"));
         QTRY_VERIFY(!r.win->zoomCard()->slider()->isEnabled());
         r.key(Qt::Key_S);
         QTRY_COMPARE(r.fake->truth().run, RunState::Awake);
-        QTRY_COMPARE(r.win->powerButton()->text(), QStringLiteral("Sleep"));
+        QTRY_COMPARE(r.win->powerButton()->text(), QStringLiteral("Sleep camera"));
     }
 
     void previewAndHelpToggles()
@@ -218,11 +218,11 @@ private slots:
         r.connected();
         r.preview->setBusy(true);
         r.preview->retry();  // the video is (re)opened only on request
-        QTRY_COMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("No picture"));
+        QTRY_COMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("Another app is using the video"));
         QVERIFY(!r.win->previewWidget()->hasFrame());
         r.preview->setBusy(false);
         QTest::qWait(200);  // no polling: still no picture
-        QCOMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("No picture"));
+        QCOMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("Another app is using the video"));
         r.key(Qt::Key_P);  // off...
         r.key(Qt::Key_P);  // ...and on again retries
         QTRY_VERIFY(r.win->previewWidget()->overlayTitle().isEmpty());
@@ -280,8 +280,14 @@ private slots:
         QTRY_COMPARE(r.fake->truth().autoZoom, std::optional<bool>(true));
 
         auto *pad = r.win->aimCard()->pad();
-        const QPointF target = pad->pointFor(30, 15);
-        QTest::mouseClick(pad, Qt::LeftButton, {}, target.toPoint());
+        // Drag from anywhere moves the aim by the drag: from the dot's spot to (30, 15).
+        QTRY_VERIFY(r.client->isPending(CameraClient::FieldAim) == false);
+        const QPointF from = pad->pointFor(r.fake->truth().yaw, r.fake->truth().pitch);
+        const QPointF to = pad->pointFor(30, 15);
+        QTest::mousePress(pad, Qt::LeftButton, {}, from.toPoint());
+        QMouseEvent move(QEvent::MouseMove, to, pad->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pad, &move);
+        QTest::mouseRelease(pad, Qt::LeftButton, {}, to.toPoint());
         QTRY_VERIFY(std::abs(r.fake->truth().yaw - 30) < 2.0);
         QTRY_VERIFY(std::abs(r.fake->truth().pitch - 15) < 2.0);
         QTest::mouseDClick(pad, Qt::LeftButton, {}, pad->pointFor(0, 0).toPoint());
@@ -322,7 +328,7 @@ private slots:
         r.win->resize(600, 440);
         QApplication::processEvents();
         QVERIFY(r.win->width() >= r.win->minimumWidth());
-        QVERIFY(r.win->minimumWidth() >= 600);
+        QCOMPARE(r.win->minimumWidth(), MainWindow::kMinWidth);
         r.win->resize(1600, 1000);
         QApplication::processEvents();
         QVERIFY(!r.win->isNarrow());

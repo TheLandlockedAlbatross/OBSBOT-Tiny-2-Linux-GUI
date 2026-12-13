@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 #include <QTimer>
+#include <functional>
 #include <memory>
 
 class AimCard;
@@ -31,14 +32,27 @@ public:
     // (checked against a real Tiny 2), so "right" on screen is negative yaw
     // unless the preview is mirrored.
     static constexpr int kYawSignUnmirrored = -1;
+    // Below this width the cards go under the picture (unless they fit beside it).
     static constexpr int kNarrowWidth = 980;
+    static constexpr int kMinWidth = 520;
+    static constexpr int kMinHeight = 400;
+    static constexpr int kMinPreviewHeight = 90;
 
+    // How the controls are placed for the current window size.
+    enum class Arrangement { Side, SideColumns, Below };
+
+    // `action`, if given, is a button next to the message ("Undo", "Try again").
     void showMessage(const QString &text, bool error);
+    void showMessage(const QString &text, bool error, const QString &action, std::function<void()> onAction);
     void setPreviewOn(bool on);
     void setMirrored(bool on);
     void toggleHelp();
     bool isNarrow() const { return m_narrow; }
     bool helpVisible() const;
+    Arrangement arrangement() const { return m_arrangement; }
+    int cardColumns() const { return m_columns; }
+    // A standing notice (e.g. two cameras) shown whenever no message is up.
+    QString notice() const { return m_notice; }
 
     // For tests and screenshots.
     TrackingCard *trackingCard() const { return m_tracking; }
@@ -47,11 +61,17 @@ public:
     PresetsBar *presetsBar() const { return m_presets; }
     PreviewWidget *previewWidget() const { return m_preview; }
     QLabel *messageLabel() const { return m_message; }
+    QPushButton *messageAction() const { return m_messageAction; }
     QLabel *connectionPill() const { return m_pillConn; }
     QLabel *runPill() const { return m_pillRun; }
     QLabel *trackingPill() const { return m_pillTrack; }
     QPushButton *powerButton() const { return m_power; }
     QPushButton *previewButton() const { return m_previewBtn; }
+    QPushButton *mirrorButton() const { return m_mirrorBtn; }
+    QPushButton *helpButton() const { return m_helpBtn; }
+    QScrollArea *cardsArea() const { return m_scroll; }
+    QWidget *header() const { return m_header; }
+    QFrame *helpSheet() const { return m_help; }
 
 public slots:
     void refresh();
@@ -64,8 +84,14 @@ private:
     void buildUi();
     void buildShortcuts();
     void applyLayout(bool force = false);
+    void placeCards(int columns);
     void updateOverlay();
     void updateHeader();
+    void updateNotice();
+    void updateTitle();
+    void placeHelp();
+    void sleepKey(bool shift);
+    void setMessageText(const QString &text, bool error);
     QWidget *buildHelp();
 
     obsbot::CameraClient *m_client;
@@ -73,16 +99,20 @@ private:
     QSettings *m_settings;
     std::unique_ptr<obsbot::PresetStore> m_store;
 
+    QWidget *m_root = nullptr;
     QWidget *m_header = nullptr;
     QLabel *m_model = nullptr;
     QLabel *m_firmware = nullptr;
     QLabel *m_pillConn = nullptr;
     QLabel *m_pillRun = nullptr;
     QLabel *m_pillTrack = nullptr;
+    QLabel *m_dotTrack = nullptr;
     QPushButton *m_previewBtn = nullptr;
     QPushButton *m_mirrorBtn = nullptr;
     QPushButton *m_power = nullptr;
+    QPushButton *m_helpBtn = nullptr;
 
+    QWidget *m_bodyWidget = nullptr;
     QBoxLayout *m_body = nullptr;
     QWidget *m_previewBox = nullptr;
     PreviewWidget *m_preview = nullptr;
@@ -94,9 +124,17 @@ private:
     AimCard *m_aim = nullptr;
     ZoomCard *m_zoom = nullptr;
     PresetsBar *m_presets = nullptr;
+    QWidget *m_footer = nullptr;
 
     QLabel *m_message = nullptr;
+    QPushButton *m_messageAction = nullptr;
+    std::function<void()> m_onMessageAction;
+    QString m_messageFull;
+    bool m_messageError = false;
+    QString m_notice;
     QTimer m_messageTimer;
     bool m_narrow = false;
     int m_columns = 0;
+    Arrangement m_arrangement = Arrangement::Side;
+    QSize m_laidOutFor;
 };

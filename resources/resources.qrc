@@ -3,6 +3,7 @@
         <file>theme.qss</file>
         <file>chevron.svg</file>
         <file>check.svg</file>
+        <file>dash.svg</file>
         <file>obsbot-client.svg</file>
     </qresource>
 </RCC>

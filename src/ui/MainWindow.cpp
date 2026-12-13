@@ -17,6 +17,8 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QStyle>
+#include <algorithm>
+#include <vector>
 
 using namespace obsbot;
 
@@ -42,6 +44,27 @@ void setPill(QLabel *l, const QString &text, const char *tone)
     setProp(l, "tone", QString::fromLatin1(tone));
     l->setVisible(!text.isEmpty());
 }
+
+// A status dot: filled red (tracking now) or hollow red (on its way).
+enum class Dot { None, Live, Pending };
+void setDot(QLabel *l, Dot d)
+{
+    QString css;
+    switch (d) {
+    case Dot::Live: css = QStringLiteral("background:%1;border:2px solid %1;").arg(theme::accent().name()); break;
+    case Dot::Pending: css = QStringLiteral("background:transparent;border:2px solid %1;").arg(theme::accent().name()); break;
+    case Dot::None: break;
+    }
+    css += QStringLiteral("border-radius:5px;");
+    if (l->styleSheet() != css) l->setStyleSheet(css);
+    l->setProperty("dot", int(d));
+    l->setVisible(d != Dot::None);
+}
+
+QString lowerLabel(TrackMode m)
+{
+    return trackModeLabel(m).toLower();
+}
 }  // namespace
 
 MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *settings, QWidget *parent)
@@ -49,39 +72,56 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
       m_store(std::make_unique<PresetStore>(settings))
 {
     setWindowTitle(QStringLiteral("OBSBOT"));
-    setMinimumSize(600, 440);
+    setMinimumSize(kMinWidth, kMinHeight);
     resize(1280, 840);
     buildUi();
     buildShortcuts();
 
     m_messageTimer.setSingleShot(true);
     connect(&m_messageTimer, &QTimer::timeout, this, [this]() {
-        m_message->clear();
-        setProp(m_message, "error", false);
+        m_onMessageAction = nullptr;
+        m_messageAction->hide();
+        setMessageText(QString(), false);
     });
 
     connect(m_client, &CameraClient::stateChanged, this, &MainWindow::refresh);
-    connect(m_client, &CameraClient::message, this, &MainWindow::showMessage);
+    connect(m_client, &CameraClient::respondingChanged, this, &MainWindow::refresh);
+    connect(m_client, &CameraClient::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
     connect(m_client, &CameraClient::connectionChanged, this, [this](bool on) {
         if (on)
             showMessage(QStringLiteral("Camera connected."), false);
         else
             showMessage(QStringLiteral("Camera disconnected. Plug it back in; it will be found automatically."), true);
     });
-    connect(m_presets, &PresetsBar::message, this, &MainWindow::showMessage);
+    connect(m_presets, &PresetsBar::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
+    connect(m_tracking, &TrackingCard::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
+    connect(m_presets, &PresetsBar::saved, this, [this](int slot) {
+        showMessage(QStringLiteral("Saved position %1.").arg(slot), false, QStringLiteral("Undo"),
+                    [this]() { m_presets->undo(); });
+    });
+    connect(m_preview, &PreviewWidget::overlayActionTriggered, this, [this]() {
+        const CameraState &d = m_client->deviceState();
+        if (d.connected && d.run == RunState::Asleep) m_client->setAwake(true);
+        else if (!m_previewBtn->isChecked()) setPreviewOn(true);
+        else if (m_source) m_source->retry();
+    });
     if (m_source) {
         connect(m_source, &PreviewSource::imageReady, m_preview, &PreviewWidget::setImage);
         connect(m_preview, &PreviewWidget::resized, m_source, &PreviewSource::setTargetSize);
         connect(m_source, &PreviewSource::statusChanged, this, [this]() {
             if (m_source->status() != PreviewSource::Status::Live) m_preview->clearFrame();
             updateOverlay();
+            updateNotice();
         });
+        connect(m_source, &PreviewSource::holdsVideoChanged, this, &MainWindow::updateOverlay);
+        connect(m_source, &PreviewSource::videoBusyChanged, this, &MainWindow::updateOverlay);
     }
 
     if (m_settings) {
         restoreGeometry(m_settings->value(QStringLiteral("window/geometry")).toByteArray());
         m_client->setPreferredFraming(
             TrackMode(m_settings->value(QStringLiteral("tracking/preferred"), int(TrackMode::FullBody)).toInt()));
+        m_presets->setSettings(m_settings);
     }
     setMirrored(m_settings ? m_settings->value(QStringLiteral("preview/mirror"), true).toBool() : true);
     setPreviewOn(m_settings ? m_settings->value(QStringLiteral("preview/on"), true).toBool() : true);
@@ -89,86 +129,85 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
     refresh();
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    qApp->removeEventFilter(m_presets);
+}
 
 // ---- construction ----------------------------------------------------------
 
 void MainWindow::buildUi()
 {
-    auto *root = new QWidget(this);
-    root->setObjectName(QStringLiteral("Root"));
-    auto *rootLayout = new QVBoxLayout(root);
+    m_root = new QWidget(this);
+    m_root->setObjectName(QStringLiteral("Root"));
+    auto *rootLayout = new QVBoxLayout(m_root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
 
-    // Header: what camera, its state at a glance, and wake/sleep.
-    m_header = new QWidget(root);
+    // Header: what camera, its state at a glance, the view toggles, and sleep.
+    m_header = new QWidget(m_root);
     m_header->setObjectName(QStringLiteral("Header"));
     auto *h = new QHBoxLayout(m_header);
     h->setContentsMargins(16, 10, 12, 10);
     h->setSpacing(8);
-    auto *mark = new QLabel(m_header);
-    mark->setFixedSize(12, 12);
-    mark->setStyleSheet(QStringLiteral("background:%1;border-radius:6px;").arg(theme::accent().name()));
     m_model = new QLabel(QStringLiteral("OBSBOT"), m_header);
     m_model->setObjectName(QStringLiteral("Model"));
     m_firmware = new QLabel(m_header);
     m_firmware->setObjectName(QStringLiteral("Firmware"));
     m_pillConn = pill(m_header);
     m_pillRun = pill(m_header);
+    m_dotTrack = new QLabel(m_header);
+    m_dotTrack->setFixedSize(10, 10);
     m_pillTrack = pill(m_header);
-    h->addWidget(mark);
-    h->addSpacing(2);
     h->addWidget(m_model);
     h->addWidget(m_firmware);
     h->addSpacing(10);
     h->addWidget(m_pillConn);
     h->addWidget(m_pillRun);
+    h->addSpacing(4);
+    h->addWidget(m_dotTrack);
     h->addWidget(m_pillTrack);
     h->addStretch(1);
 
-    m_previewBtn = new QPushButton(QStringLiteral("Preview"), m_header);
+    m_previewBtn = new QPushButton(QStringLiteral("Preview on"), m_header);
     m_previewBtn->setCheckable(true);
     m_previewBtn->setProperty("role", "toggle");
-    m_previewBtn->setFocusPolicy(Qt::NoFocus);
-    m_previewBtn->setToolTip(QStringLiteral("Show or hide the picture (P). Hiding it frees the video for other apps."));
+    m_previewBtn->setFocusPolicy(Qt::StrongFocus);
     connect(m_previewBtn, &QPushButton::clicked, this, [this](bool on) { setPreviewOn(on); });
-    m_mirrorBtn = new QPushButton(QStringLiteral("Mirror"), m_header);
+    m_mirrorBtn = new QPushButton(QStringLiteral("Mirror on"), m_header);
     m_mirrorBtn->setCheckable(true);
     m_mirrorBtn->setProperty("role", "toggle");
-    m_mirrorBtn->setFocusPolicy(Qt::NoFocus);
+    m_mirrorBtn->setFocusPolicy(Qt::StrongFocus);
     m_mirrorBtn->setToolTip(QStringLiteral("Mirror the preview like a mirror (M). Only affects this window."));
     connect(m_mirrorBtn, &QPushButton::clicked, this, [this](bool on) { setMirrored(on); });
-    m_power = new QPushButton(QStringLiteral("Sleep"), m_header);
+    auto *sep = new QFrame(m_header);
+    sep->setFrameShape(QFrame::VLine);
+    sep->setFixedWidth(1);
+    sep->setStyleSheet(QStringLiteral("background:%1;border:0;").arg(theme::border().name()));
+    m_power = new QPushButton(QStringLiteral("Sleep camera"), m_header);
     m_power->setProperty("role", "power");
-    m_power->setFocusPolicy(Qt::NoFocus);
-    m_power->setMinimumWidth(86);
+    m_power->setFocusPolicy(Qt::StrongFocus);
     connect(m_power, &QPushButton::clicked, this, [this]() { m_client->toggleAwake(); });
     h->addWidget(m_previewBtn);
     h->addWidget(m_mirrorBtn);
-    h->addSpacing(6);
+    h->addSpacing(10);
+    h->addWidget(sep);
+    h->addSpacing(10);
     h->addWidget(m_power);
     rootLayout->addWidget(m_header);
 
     // Body: preview plus the control cards.
-    auto *bodyWidget = new QWidget(root);
-    m_body = new QBoxLayout(QBoxLayout::LeftToRight, bodyWidget);
+    m_bodyWidget = new QWidget(m_root);
+    m_body = new QBoxLayout(QBoxLayout::LeftToRight, m_bodyWidget);
     m_body->setContentsMargins(12, 12, 12, 12);
     m_body->setSpacing(12);
 
-    m_previewBox = new QWidget(bodyWidget);
+    m_previewBox = new QWidget(m_bodyWidget);
     auto *pcol = new QVBoxLayout(m_previewBox);
     pcol->setContentsMargins(0, 0, 0, 0);
     pcol->setSpacing(10);
-    auto *pv = new QGridLayout;
-    pv->setContentsMargins(0, 0, 0, 0);
     m_preview = new PreviewWidget(m_previewBox);
-    pv->addWidget(m_preview, 0, 0);
-    m_help = qobject_cast<QFrame *>(buildHelp());
-    m_help->setParent(m_previewBox);
-    pv->addWidget(m_help, 0, 0, Qt::AlignCenter);
-    m_help->hide();
-    pcol->addLayout(pv, 1);
+    pcol->addWidget(m_preview, 1);
     m_presets = new PresetsBar(m_client, m_store.get(), m_previewBox);
     pcol->addWidget(m_presets);
 
@@ -180,35 +219,54 @@ void MainWindow::buildUi()
     m_aim = new AimCard(m_client, m_panel);
     m_zoom = new ZoomCard(m_client, m_panel);
 
-    m_scroll = new QScrollArea(bodyWidget);
+    m_scroll = new QScrollArea(m_bodyWidget);
     m_scroll->setWidget(m_panel);
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
 
     m_body->addWidget(m_previewBox, 1);
     m_body->addWidget(m_scroll, 0);
-    rootLayout->addWidget(bodyWidget, 1);
+    rootLayout->addWidget(m_bodyWidget, 1);
 
-    // Footer: plain-words messages and the shortcut sheet.
-    auto *footer = new QWidget(root);
-    footer->setObjectName(QStringLiteral("Footer"));
-    auto *f = new QHBoxLayout(footer);
+    // Footer: plain-words messages (one line; the tooltip has all of it).
+    m_footer = new QWidget(m_root);
+    m_footer->setObjectName(QStringLiteral("Footer"));
+    auto *f = new QHBoxLayout(m_footer);
     f->setContentsMargins(16, 6, 10, 6);
-    m_message = new QLabel(footer);
+    m_message = new QLabel(m_footer);
     m_message->setObjectName(QStringLiteral("Message"));
     m_message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_message->setWordWrap(true);
-    m_message->setMinimumHeight(22);
-    auto *helpBtn = new QPushButton(QStringLiteral("Shortcuts  ?"), footer);
-    helpBtn->setProperty("role", "ghost");
-    helpBtn->setFocusPolicy(Qt::NoFocus);
-    connect(helpBtn, &QPushButton::clicked, this, &MainWindow::toggleHelp);
+    m_message->setMinimumHeight(24);
+    m_messageAction = new QPushButton(m_footer);
+    m_messageAction->setProperty("role", "toggle");
+    m_messageAction->setFocusPolicy(Qt::StrongFocus);
+    m_messageAction->hide();
+    connect(m_messageAction, &QPushButton::clicked, this, [this]() {
+        auto fn = m_onMessageAction;
+        m_onMessageAction = nullptr;
+        m_messageAction->hide();
+        if (fn) fn();
+    });
+    m_helpBtn = new QPushButton(QStringLiteral("Shortcuts  ?"), m_footer);
+    m_helpBtn->setProperty("role", "ghost");
+    m_helpBtn->setFocusPolicy(Qt::StrongFocus);
+    connect(m_helpBtn, &QPushButton::clicked, this, &MainWindow::toggleHelp);
     f->addWidget(m_message, 1);
-    f->addWidget(helpBtn);
-    rootLayout->addWidget(footer);
+    f->addWidget(m_messageAction);
+    f->addWidget(m_helpBtn);
+    rootLayout->addWidget(m_footer);
 
-    setCentralWidget(root);
+    setCentralWidget(m_root);
+
+    // The shortcut sheet floats over the whole window, outside every layout.
+    m_help = qobject_cast<QFrame *>(buildHelp());
+    m_help->setParent(m_root);
+    m_help->hide();
+
+    // Tab order: the most used first.
+    QWidget::setTabOrder(m_tracking->toggle(), m_previewBtn);
 }
 
 QWidget *MainWindow::buildHelp()
@@ -223,13 +281,15 @@ QWidget *MainWindow::buildHelp()
     title->setProperty("role", "cardTitle");
     g->addWidget(title, 0, 0, 1, 4);
     const std::pair<const char *, const char *> rows[] = {
-        {"T", "Tracking on / off"},       {"F", "Next framing"},
-        {"← → ↑ ↓", "Aim (Shift: bigger)"}, {"C  Home", "Recentre"},
-        {"+  −", "Zoom in / out"},         {"0", "Zoom 1×"},
-        {"A", "Auto-zoom on / off"},      {"V", "Next field of view"},
-        {"1 – 4", "Go to position"},       {"Ctrl+1 – 4", "Save position"},
-        {"S", "Sleep / wake"},            {"P", "Preview on / off"},
-        {"M", "Mirror preview"},          {"?  F1  Esc", "This sheet"},
+        {"T", "Tracking on / off"},        {"F", "Next framing"},
+        {"← → ↑ ↓", "Aim (Shift: bigger)"},  {"C  Home", "Recentre"},
+        {"+  −", "Zoom in / out"},          {"0", "Zoom 1×"},
+        {"A", "Auto-zoom on / off"},       {"V", "Next field of view"},
+        {"1 – 4", "Go to position"},        {"Ctrl+1 – 4", "Save position"},
+        {"Ctrl+Z", "Undo the last save"},  {"Shift+S", "Sleep / wake"},
+        {"S", "Wake"},                     {"P", "Preview on / off"},
+        {"M", "Mirror preview"},           {"Tab", "Move between controls"},
+        {"?  F1", "This sheet"},           {"Esc", "Close sheet, cancel save"},
     };
     int i = 0;
     for (const auto &[key, what] : rows) {
@@ -275,12 +335,23 @@ void MainWindow::buildShortcuts()
         m_client->setAutoZoom(!(cur.has_value() && *cur));
     }, false);
     add({QKeySequence(Qt::Key_V)}, [this]() { m_client->cycleFov(); }, false);
-    add({QKeySequence(Qt::Key_S)}, [this]() { m_client->toggleAwake(); }, false);
+    add({QKeySequence(Qt::Key_S)}, [this]() { sleepKey(false); }, false);
+    add({QKeySequence(Qt::SHIFT | Qt::Key_S)}, [this]() { sleepKey(true); }, false);
     add({QKeySequence(Qt::Key_P)}, [this]() { setPreviewOn(!m_previewBtn->isChecked()); }, false);
     add({QKeySequence(Qt::Key_M)}, [this]() { setMirrored(!m_preview->isMirrored()); }, false);
     add({QKeySequence(Qt::Key_Question), QKeySequence(Qt::SHIFT | Qt::Key_Question), QKeySequence(Qt::Key_F1)},
         [this]() { toggleHelp(); }, false);
-    add({QKeySequence(Qt::Key_Escape)}, [this]() { m_help->hide(); }, false);
+    add({QKeySequence(Qt::Key_Escape)}, [this]() {
+        m_help->hide();
+        if (m_presets->isArmed()) {
+            m_presets->arm(false);
+            showMessage(QStringLiteral("Save cancelled."), false);
+        }
+    }, false);
+    add({QKeySequence(QKeySequence::Undo)}, [this]() {
+        if (!m_presets->undo()) showMessage(QStringLiteral("Nothing to undo."), false);
+        m_messageAction->hide();
+    }, false);
     for (int slot = 1; slot <= PresetStore::kSlots; ++slot) {
         const auto key = Qt::Key(Qt::Key_0 + slot);
         add({QKeySequence(key), QKeySequence(Qt::KeypadModifier | key)}, [this, slot]() { m_presets->recall(slot); }, false);
@@ -290,18 +361,57 @@ void MainWindow::buildShortcuts()
 
 // ---- behaviour -------------------------------------------------------------
 
+void MainWindow::sleepKey(bool shift)
+{
+    const CameraState &s = m_client->state();
+    const bool asleep = s.connected && s.run == RunState::Asleep;
+    if (shift || asleep || !s.connected) {
+        m_client->toggleAwake();  // also explains when there is no camera
+        return;
+    }
+    // A bare S never blanks the camera mid-call.
+    showMessage(QStringLiteral("Press Shift+S to put the camera to sleep."), false);
+}
+
+void MainWindow::setMessageText(const QString &text, bool error)
+{
+    m_messageFull = text;
+    m_messageError = error;
+    QString shown = text;
+    bool err = error;
+    if (shown.isEmpty() && !m_notice.isEmpty()) {
+        shown = m_notice;
+        err = true;
+    }
+    const QString full = err && !shown.isEmpty() ? QStringLiteral("!  ") + shown : shown;
+    const int w = std::max(80, m_message->width());
+    const QString elided = m_message->fontMetrics().elidedText(full, Qt::ElideRight, w);
+    if (m_message->text() != elided) m_message->setText(elided);
+    m_message->setToolTip(shown);
+    setProp(m_message, "error", err && !shown.isEmpty());
+}
+
 void MainWindow::showMessage(const QString &text, bool error)
 {
-    m_message->setText(error ? QStringLiteral("!  ") + text : text);
-    m_message->setToolTip(text);
-    setProp(m_message, "error", error);
-    m_messageTimer.start(error ? 10000 : 6000);
+    showMessage(text, error, QString(), nullptr);
+}
+
+void MainWindow::showMessage(const QString &text, bool error, const QString &action, std::function<void()> onAction)
+{
+    m_onMessageAction = std::move(onAction);
+    m_messageAction->setText(action);
+    m_messageAction->setVisible(!action.isEmpty() && m_onMessageAction);
+    setMessageText(text, error);
+    m_messageTimer.start(!action.isEmpty() ? 12000 : error ? 12000 : 6000);
 }
 
 void MainWindow::setPreviewOn(bool on)
 {
     m_previewBtn->setChecked(on);
-    
+    m_previewBtn->setText(on ? QStringLiteral("Preview on") : QStringLiteral("Preview off"));
+    m_previewBtn->setToolTip(on ? QStringLiteral("The preview is using the camera's video. Turn it off (P) so a call "
+                                                 "or recording app can have it.")
+                                : QStringLiteral("Show the picture (P). Other apps can use the video while it is off."));
     if (m_source) m_source->setActive(on);
     if (!on) m_preview->clearFrame();
     if (m_settings) m_settings->setValue(QStringLiteral("preview/on"), on);
@@ -311,6 +421,7 @@ void MainWindow::setPreviewOn(bool on)
 void MainWindow::setMirrored(bool on)
 {
     m_mirrorBtn->setChecked(on);
+    m_mirrorBtn->setText(on ? QStringLiteral("Mirror on") : QStringLiteral("Mirror off"));
     m_preview->setMirrored(on);
     // Keep "drag right" meaning "turn toward what is on the right of the picture".
     m_aim->setYawSign(on ? -kYawSignUnmirrored : kYawSignUnmirrored);
@@ -320,7 +431,16 @@ void MainWindow::setMirrored(bool on)
 void MainWindow::toggleHelp()
 {
     m_help->setVisible(!m_help->isVisible());
-    if (m_help->isVisible()) m_help->raise();
+    if (m_help->isVisible()) {
+        placeHelp();
+        m_help->raise();
+    }
+}
+
+void MainWindow::placeHelp()
+{
+    const QSize s = m_help->sizeHint().boundedTo(m_root->size() - QSize(16, 16));
+    m_help->setGeometry(QRect(QPoint((m_root->width() - s.width()) / 2, (m_root->height() - s.height()) / 2), s));
 }
 
 bool MainWindow::helpVisible() const
@@ -336,121 +456,211 @@ void MainWindow::refresh()
     m_zoom->refresh();
     m_presets->refresh();
     updateOverlay();
+    updateNotice();
+    updateTitle();
 }
 
 void MainWindow::updateHeader()
 {
-    const CameraState &s = m_client->state();
-    const QString model = s.connected ? s.info.model : QStringLiteral("OBSBOT");
+    const CameraState &d = m_client->deviceState();
+    const auto phase = m_client->trackingPhase();
+    const bool live = m_tracking->confirmedTracking();
+    const bool responding = m_client->isResponding() && !d.unresponsive;
+    const int w = width();
+
+    const QString model = d.connected || d.unresponsive ? d.info.model : QStringLiteral("OBSBOT");
     if (m_model->text() != model) m_model->setText(model);
-    const QString fw = s.connected && width() >= 1100 ? QStringLiteral("firmware %1").arg(s.info.firmware) : QString();
+    const QString fw = d.connected && w >= 1100 ? QStringLiteral("firmware %1").arg(d.info.firmware) : QString();
     if (m_firmware->text() != fw) m_firmware->setText(fw);
     m_firmware->setVisible(!fw.isEmpty());
-    m_model->setVisible(width() >= 860);
+    m_model->setVisible(w >= 860);
 
-    if (s.connected) setPill(m_pillConn, QStringLiteral("Connected"), "ok");
+    if (!responding) setPill(m_pillConn, QStringLiteral("Not responding"), "bad");
+    else if (d.connected) setPill(m_pillConn, w >= 760 ? QStringLiteral("Connected") : QString(), "ok");
     else if (m_client->isSearching()) setPill(m_pillConn, QStringLiteral("Looking for camera…"), "");
     else setPill(m_pillConn, QStringLiteral("Not connected"), "bad");
 
-    if (!s.connected) setPill(m_pillRun, {}, "");
-    else if (s.run == RunState::Asleep) setPill(m_pillRun, QStringLiteral("Asleep"), "bad");
-    else if (s.run == RunState::Awake) setPill(m_pillRun, width() >= 760 ? QStringLiteral("Awake") : QString(), "ok");
-    else setPill(m_pillRun, runStateLabel(s.run), "");
+    if (!d.connected) setPill(m_pillRun, {}, "");
+    else if (d.run == RunState::Asleep) setPill(m_pillRun, QStringLiteral("Asleep"), "ok");
+    else if (d.run == RunState::Awake) setPill(m_pillRun, w >= 760 ? QStringLiteral("Awake") : QString(), "ok");
+    else setPill(m_pillRun, runStateLabel(d.run), "");
 
-    if (!s.connected || s.mode == TrackMode::Unknown) setPill(m_pillTrack, {}, "");
-    else if (s.mode == TrackMode::Switching) setPill(m_pillTrack, QStringLiteral("Switching…"), "");
-    else if (isTracking(s.mode)) setPill(m_pillTrack, QStringLiteral("Tracking · %1").arg(trackModeLabel(s.mode)), "on");
-    else setPill(m_pillTrack, QStringLiteral("Manual"), "ok");
+    const bool compact = w < 700;
+    const TrackMode want = m_client->requestedState().mode;
+    if (!d.connected || d.mode == TrackMode::Unknown) {
+        setPill(m_pillTrack, {}, "");
+        setDot(m_dotTrack, Dot::None);
+    } else if (d.run == RunState::Asleep) {
+        // An asleep camera is not tracking, whatever mode it will resume.
+        setPill(m_pillTrack, isTracking(d.mode) ? QStringLiteral("%1 (paused)").arg(trackModeLabel(d.mode)) : QString(), "");
+        setDot(m_dotTrack, Dot::None);
+    } else if (phase == CameraClient::TrackingPhase::Starting) {
+        setPill(m_pillTrack, compact ? QStringLiteral("Starting…") : QStringLiteral("Starting %1…").arg(lowerLabel(want)), "");
+        setDot(m_dotTrack, Dot::Pending);
+    } else if (phase == CameraClient::TrackingPhase::Stopping) {
+        setPill(m_pillTrack, QStringLiteral("Stopping…"), "");
+        setDot(m_dotTrack, Dot::Pending);
+    } else if (live) {
+        setPill(m_pillTrack,
+                compact ? trackModeLabel(d.mode) : QStringLiteral("Tracking · %1").arg(trackModeLabel(d.mode)), "on");
+        setDot(m_dotTrack, Dot::Live);
+    } else if (d.mode == TrackMode::Switching) {
+        setPill(m_pillTrack, QStringLiteral("Switching…"), "");
+        setDot(m_dotTrack, Dot::Pending);
+    } else {
+        setPill(m_pillTrack, QStringLiteral("Manual"), "ok");
+        setDot(m_dotTrack, Dot::None);
+    }
 
-    const bool asleep = s.connected && s.run == RunState::Asleep;
-    m_power->setEnabled(s.connected);
-    const QString pw = asleep ? QStringLiteral("Wake") : QStringLiteral("Sleep");
+    const bool asleep = d.connected && d.run == RunState::Asleep;
+    m_power->setEnabled(d.connected);
+    const QString pw = asleep ? QStringLiteral("Wake") : (compact ? QStringLiteral("Sleep") : QStringLiteral("Sleep camera"));
     if (m_power->text() != pw) m_power->setText(pw);
-    m_power->setToolTip(asleep ? QStringLiteral("Wake the camera (S)") : QStringLiteral("Put the camera to sleep (S)"));
+    m_power->setToolTip(asleep ? QStringLiteral("Wake the camera (S)")
+                               : QStringLiteral("Put the camera to sleep: its picture goes dark (Shift+S)"));
     setProp(m_power, "asleep", asleep);
+}
+
+void MainWindow::updateTitle()
+{
+    const CameraState &d = m_client->deviceState();
+    QString state;
+    if (!m_client->isResponding() || d.unresponsive) state = QStringLiteral("Not responding");
+    else if (!d.connected) state = m_client->isSearching() ? QStringLiteral("Looking for camera") : QStringLiteral("Not connected");
+    else if (d.run == RunState::Asleep) state = QStringLiteral("Asleep");
+    else if (m_client->trackingPhase() == CameraClient::TrackingPhase::Starting) state = QStringLiteral("Starting tracking");
+    else if (m_tracking->confirmedTracking()) state = QStringLiteral("Tracking: %1").arg(trackModeLabel(d.mode));
+    else state = QStringLiteral("Manual");
+    const QString t = QStringLiteral("OBSBOT · %1").arg(state);
+    if (windowTitle() != t) setWindowTitle(t);
+}
+
+void MainWindow::updateNotice()
+{
+    QString n;
+    if (m_source && m_source->matchingDevices() > 1)
+        n = QStringLiteral("%1 OBSBOT cameras are plugged in: the picture may come from a different one than the "
+                           "controls. Unplug the others.")
+                .arg(m_source->matchingDevices());
+    if (n == m_notice) return;
+    m_notice = n;
+    setMessageText(m_messageFull, m_messageError);
 }
 
 void MainWindow::updateOverlay()
 {
-    const CameraState &s = m_client->state();
-    QString title, detail;
+    const CameraState &d = m_client->deviceState();
+    QString title, detail, action;
+    bool problem = false;
     using St = PreviewSource::Status;
     const St st = m_source ? m_source->status() : St::Off;
     const bool previewOn = m_previewBtn->isChecked();
 
-    if (!s.connected) {
+    if (!m_client->isResponding() || d.unresponsive) {
+        title = QStringLiteral("The camera is not answering");
+        detail = QStringLiteral("It is plugged in but does not respond. Close OBSBOT Center or any other app that "
+                                "controls it; if that does not help, unplug the camera and plug it back in.");
+        problem = true;
+    } else if (!d.connected) {
         if (m_client->isSearching()) {
             title = QStringLiteral("Looking for the camera…");
             detail = QStringLiteral("This takes a few seconds after the app starts or the camera is plugged in.");
         } else {
             title = QStringLiteral("Camera not connected");
-            detail = QStringLiteral("Plug the OBSBOT into a USB port. It will be found automatically.");
+            detail = QStringLiteral("Plug the OBSBOT into a USB port; it is found automatically. Already plugged in? "
+                                    "Close OBSBOT Center or any other app that controls it, or try another port or cable.");
+            problem = true;
         }
-    } else if (s.run == RunState::Asleep) {
+    } else if (d.run == RunState::Asleep) {
         title = QStringLiteral("Camera is asleep");
-        detail = QStringLiteral("Press Wake or S to wake it. Tracking and aiming wait until it is awake.");
+        detail = QStringLiteral("Tracking and aiming wait until it is awake.");
+        action = QStringLiteral("Wake (S)");
     } else if (!previewOn) {
         title = QStringLiteral("Preview is off");
-        detail = QStringLiteral("Press P to show the picture. While it is off, other apps can use the camera's video.");
+        detail = QStringLiteral("Other apps can use the camera's video while it is off. Controls still work.");
+        action = QStringLiteral("Show preview (P)");
+    } else if (m_source && m_source->videoBusy()) {
+        title = QStringLiteral("Another app is using the video");
+        detail = QStringLiteral("A call or recording app has the camera's picture. Controls still work. "
+                                "Close the picture there, then try again.");
+        action = QStringLiteral("Try again");
+        problem = true;
     } else if (st == St::Error) {
         title = QStringLiteral("No picture");
-        detail = m_source->errorText() + QStringLiteral(" Controls still work. Press P twice, or come back to this window, to try again.");
+        detail = m_source->errorText() + QStringLiteral(" Controls still work.");
+        action = QStringLiteral("Try again");
+        problem = true;
     } else if (st == St::NoCamera) {
         title = QStringLiteral("No picture");
-        detail = QStringLiteral("The camera's video device was not found. Controls still work.");
+        detail = QStringLiteral("The camera's video device was not found. Controls still work. If you just plugged "
+                                "it in, wait a moment; otherwise try another USB port.");
+        action = QStringLiteral("Try again");
+        problem = true;
     } else if (st != St::Live || !m_preview->hasFrame()) {
         title = QStringLiteral("Starting the picture…");
     }
-    m_preview->setOverlay(title, detail);
+    m_preview->setOverlay(title, detail, problem);
+    m_preview->setOverlayAction(action);
 
-    QString top, bottom;
-    if (s.connected && title.isEmpty()) {
-        top = isTracking(s.mode) && s.mode != TrackMode::Switching
-                  ? QStringLiteral("TRACKING · %1").arg(trackModeLabel(s.mode).toUpper())
-                  : (s.mode == TrackMode::Switching ? QStringLiteral("SWITCHING…") : QStringLiteral("MANUAL"));
-        if (s.zoomKnown) bottom = QStringLiteral("%1×").arg(s.zoom, 0, 'f', 1);
+    // Chips say what the camera confirms, never what was only asked for.
+    QString top, bottom, right, rightShort;
+    auto dot = PreviewWidget::ChipDot::None;
+    if (d.connected && title.isEmpty()) {
+        const auto phase = m_client->trackingPhase();
+        if (phase == CameraClient::TrackingPhase::Starting) {
+            top = QStringLiteral("STARTING %1…").arg(trackModeLabel(m_client->requestedState().mode).toUpper());
+            dot = PreviewWidget::ChipDot::Pending;
+        } else if (phase == CameraClient::TrackingPhase::Stopping) {
+            top = QStringLiteral("STOPPING TRACKING…");
+            dot = PreviewWidget::ChipDot::Pending;
+        } else if (m_tracking->confirmedTracking()) {
+            top = QStringLiteral("TRACKING · %1").arg(trackModeLabel(d.mode).toUpper());
+            dot = PreviewWidget::ChipDot::Live;
+        } else if (d.mode == TrackMode::Switching) {
+            top = QStringLiteral("SWITCHING…");
+            dot = PreviewWidget::ChipDot::Pending;
+        } else {
+            top = QStringLiteral("MANUAL");
+        }
+        if (d.zoomKnown) bottom = QStringLiteral("%1×").arg(d.zoom, 0, 'f', 1);
     }
-    m_preview->setChips(top, isTracking(s.mode) && s.mode != TrackMode::Switching, bottom);
+    if (title.isEmpty() && m_source && m_source->holdsVideo()) {
+        right = QStringLiteral("This preview has the video · P frees it");
+        rightShort = QStringLiteral("Has the video · P");
+    }
+    m_preview->setChips(top, dot, bottom, right, rightShort);
 }
 
 // ---- layout ----------------------------------------------------------------
 
-void MainWindow::applyLayout(bool force)
+namespace {
+int cardHeight(QWidget *card, int w)
 {
-    const int w = width();
-    const bool narrow = w < kNarrowWidth;
-    int columns = 1;
-    if (narrow) columns = std::clamp((w - 24) / 290, 1, 3);
-    updateHeader();
-    if (!force && narrow == m_narrow && columns == m_columns) return;
-    m_narrow = narrow;
-    m_columns = columns;
+    const int h = card->hasHeightForWidth() ? card->heightForWidth(w) : -1;
+    return h > 0 ? h : card->sizeHint().height();
+}
 
-    m_body->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-    if (narrow) {
-        m_scroll->setMinimumWidth(0);
-        m_scroll->setMaximumWidth(QWIDGETSIZE_MAX);
-        m_scroll->setMaximumHeight(QWIDGETSIZE_MAX);
-        m_scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        // The picture keeps the larger share; the cards scroll.
-        m_body->setStretch(0, 3);
-        m_body->setStretch(1, 2);
-    } else {
-        m_scroll->setFixedWidth(356);
-        m_scroll->setMaximumHeight(QWIDGETSIZE_MAX);
-        m_scroll->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-        m_body->setStretch(0, 1);
-        m_body->setStretch(1, 0);
-    }
+// Area of a 16:9 picture fitted into w x h; 0 if it would be too small.
+double pictureArea(double w, double h, int minHeight)
+{
+    if (w <= 0 || h <= 0) return 0;
+    const double pw = std::min(w, h * 16.0 / 9.0);
+    const double ph = pw * 9.0 / 16.0;
+    return ph < minHeight || pw < 160 ? 0 : pw * ph;
+}
+}  // namespace
 
-    // Re-place the cards: most used first, in reading order.
+void MainWindow::placeCards(int columns)
+{
     QWidget *cards[] = {m_tracking, m_aim, m_zoom};
     for (QWidget *c : cards) m_grid->removeWidget(c);
     while (m_grid->count() > 0) delete m_grid->takeAt(0);
-    for (int i = 0; i < m_grid->columnCount(); ++i) m_grid->setColumnStretch(i, 0);
-    for (int i = 0; i < m_grid->rowCount(); ++i) m_grid->setRowStretch(i, 0);
+    for (int i = 0; i < 4; ++i) {
+        m_grid->setColumnStretch(i, 0);
+        m_grid->setRowStretch(i, 0);
+    }
     if (columns == 1) {
-        for (int i = 0; i < 3; ++i) m_grid->addWidget(cards[i], i, 0);
+        for (int i = 0; i < 3; ++i) m_grid->addWidget(cards[i], i, 0, Qt::AlignTop);
         m_grid->setRowStretch(3, 1);
     } else if (columns == 2) {
         m_grid->addWidget(m_tracking, 0, 0, Qt::AlignTop);
@@ -462,6 +672,104 @@ void MainWindow::applyLayout(bool force)
         m_grid->setRowStretch(1, 1);
     }
     for (int i = 0; i < columns; ++i) m_grid->setColumnStretch(i, 1);
+}
+
+void MainWindow::applyLayout(bool force)
+{
+    updateHeader();
+    if (!force && size() == m_laidOutFor) return;
+    m_laidOutFor = size();
+
+    // Everything is computed from the window size, so this never feeds back.
+    const int W = width();
+    const int bodyH = height() - m_header->sizeHint().height() - m_footer->sizeHint().height();
+    const int innerW = W - 24, innerH = bodyH - 24;
+    const int presetsH = m_presets->sizeHint().height() + 10;
+    // A layout only "fits" if the picture keeps a fair share of the height.
+    const int minPicture = std::max(kMinPreviewHeight, int(innerH * 0.3));
+    constexpr int kGap = 12, kScrollExtra = 12;  // grid's right margin + scroll bar
+    auto cardsHeight = [this](int cols, int cw) {
+        const int t = cardHeight(m_tracking, cw), a = cardHeight(m_aim, cw), z = cardHeight(m_zoom, cw);
+        if (cols == 1) return t + a + z + 2 * kGap;
+        if (cols == 2) return std::max(t + kGap + z, a);
+        return std::max({t, a, z});
+    };
+
+    struct Choice {
+        Arrangement arr;
+        int cols;
+        int panel;  // width (side) or height (below) of the cards area
+        double area;
+        bool fits;
+    };
+    std::vector<Choice> choices;
+    // No card may be squeezed below what it needs (or it would be clipped).
+    int minCardW = 0;
+    for (QWidget *c : {static_cast<QWidget *>(m_tracking), static_cast<QWidget *>(m_aim), static_cast<QWidget *>(m_zoom)})
+        minCardW = std::max(minCardW, c->minimumSizeHint().width());
+    // The picture column must hold the positions bar too.
+    const int minPreviewW = std::max(160, m_presets->minimumSizeHint().width());
+    // Beside the picture, one to three columns.
+    for (int cols : {1, 2, 3}) {
+        const int cw = std::max(minCardW, cols == 1 ? 340 : 300);
+        const int panelW = cols * cw + (cols - 1) * kGap + kScrollExtra;
+        const bool fits = cardsHeight(cols, cw) <= innerH && innerW - kGap - panelW >= minPreviewW;
+        const double area = pictureArea(innerW - kGap - panelW, innerH - presetsH, minPicture);
+        choices.push_back({cols == 1 ? Arrangement::Side : Arrangement::SideColumns, cols, panelW, area, fits});
+    }
+    // Under the picture, one to three columns.
+    for (int cols = 1; cols <= 3; ++cols) {
+        const int cw = (innerW - kScrollExtra - (cols - 1) * kGap) / cols;
+        if (cw < minCardW) continue;
+        const int ch = cardsHeight(cols, cw);
+        const double area = pictureArea(innerW, innerH - presetsH - kGap - ch, minPicture);
+        choices.push_back({Arrangement::Below, cols, ch, area, area > 0});
+    }
+    const Choice *best = nullptr;
+    for (const Choice &c : choices)
+        if (c.fits && c.area > 0 && (!best || c.area > best->area * 1.02)) best = &c;
+    Choice fallback{};
+    if (!best) {
+        // Nothing fits without scrolling: beside the picture when wide enough,
+        // else under it, with the picture keeping a fair share.
+        if (W >= kNarrowWidth) {
+            fallback = choices[0];
+        } else {
+            int cols = 1;
+            for (int c = 3; c >= 1; --c)
+                if (c == 1 || (innerW - kScrollExtra - (c - 1) * kGap) / c >= minCardW) {
+                    cols = c;
+                    break;
+                }
+            const int cw = (innerW - kScrollExtra - (cols - 1) * kGap) / cols;
+            const int room = innerH - presetsH - kGap;
+            const int previewH = std::max(kMinPreviewHeight, int(room * 0.4));
+            fallback = {Arrangement::Below, cols, std::min(cardsHeight(cols, cw), std::max(80, room - previewH)), 0, false};
+        }
+        best = &fallback;
+    }
+
+    const bool below = best->arr == Arrangement::Below;
+    const bool changed = force || best->arr != m_arrangement || best->cols != m_columns || below != m_narrow;
+    m_arrangement = best->arr;
+    m_narrow = below;
+    m_columns = best->cols;
+
+    m_body->setDirection(below ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    if (below) {
+        m_scroll->setMinimumWidth(0);
+        m_scroll->setMaximumWidth(QWIDGETSIZE_MAX);
+        m_scroll->setFixedHeight(std::max(0, best->panel));
+        m_scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    } else {
+        m_scroll->setMinimumHeight(0);
+        m_scroll->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_scroll->setFixedWidth(best->panel);
+        m_scroll->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    }
+    m_body->setStretch(0, 1);
+    m_body->setStretch(1, 0);
+    if (changed) placeCards(m_columns);
     updateHeader();
 }
 
@@ -469,6 +777,9 @@ void MainWindow::resizeEvent(QResizeEvent *e)
 {
     QMainWindow::resizeEvent(e);
     applyLayout();
+    if (m_help->isVisible()) placeHelp();
+    setMessageText(m_messageFull, m_messageError);
+    updateOverlay();
 }
 
 void MainWindow::closeEvent(QCloseEvent *e)

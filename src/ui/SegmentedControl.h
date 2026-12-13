@@ -14,7 +14,10 @@ public:
     explicit SegmentedControl(int columns = 0, QWidget *parent = nullptr);  // 0 = one row
 
     QPushButton *addOption(int id, const QString &text, const QString &toolTip = {});
-    void setCurrent(int id);  // -1 = none
+    void setCurrent(int id);  // -1 = none (the confirmed choice: white outline)
+    // An option asked for but not confirmed yet (red dashed outline); -1 = none.
+    void setPending(int id);
+    int pending() const { return m_pending; }
     int current() const;
     QPushButton *button(int id) const;
     int count() const;
@@ -27,4 +30,5 @@ private:
     QGridLayout *m_layout;
     int m_columns;
     int m_count = 0;
+    int m_pending = -1;
 };

@@ -3,6 +3,7 @@
 #include <QButtonGroup>
 #include <QGridLayout>
 #include <QPushButton>
+#include <QStyle>
 
 SegmentedControl::SegmentedControl(int columns, QWidget *parent)
     : QWidget(parent), m_group(new QButtonGroup(this)), m_layout(new QGridLayout(this)), m_columns(columns)
@@ -21,7 +22,7 @@ QPushButton *SegmentedControl::addOption(int id, const QString &text, const QStr
 {
     auto *b = new QPushButton(text, this);
     b->setCheckable(true);
-    b->setFocusPolicy(Qt::NoFocus);
+    b->setFocusPolicy(Qt::StrongFocus);
     b->setProperty("role", "segment");
     b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     if (!toolTip.isEmpty()) b->setToolTip(toolTip);
@@ -39,6 +40,18 @@ void SegmentedControl::setCurrent(int id)
     for (QAbstractButton *b : m_group->buttons()) {
         const bool on = m_group->id(b) == id;
         if (b->isChecked() != on) b->setChecked(on);
+    }
+}
+
+void SegmentedControl::setPending(int id)
+{
+    m_pending = id;
+    for (QAbstractButton *b : m_group->buttons()) {
+        const bool on = m_group->id(b) == id;
+        if (b->property("pending").toBool() == on) continue;
+        b->setProperty("pending", on);
+        b->style()->unpolish(b);
+        b->style()->polish(b);
     }
 }
 

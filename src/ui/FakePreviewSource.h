@@ -17,7 +17,10 @@ public:
     // Pretend another app holds the video. Like the real device, this is only
     // noticed when the preview (re)opens it; it is not polled.
     void setBusy(bool busy);
-    int openCount() const { return m_opens; }  // how often the "device" was opened
+    int openCount() const { return m_opens; }
+    // Pretend this many matching cameras are plugged in (noticed at the next open).
+    void setMatchingDevices(int n) { m_matchCount = n; }
+    int matchingDevices() const override { return m_seenMatches; }  // how often the "device" was opened
 
     static QImage render(const obsbot::CameraState &s, const QSize &size);
 
@@ -27,6 +30,8 @@ protected:
 private:
     void tick();
     int m_opens = 0;
+    int m_matchCount = 1;
+    int m_seenMatches = 1;
     StateFn m_state;
     QTimer m_timer;
     bool m_busy = false;

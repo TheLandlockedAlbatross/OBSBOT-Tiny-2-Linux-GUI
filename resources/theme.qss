@@ -1,4 +1,11 @@
-/* obsbot-client theme. Colour tokens (at-sign + name) come from src/ui/Theme.cpp. */
+/* obsbot-client theme. Colour tokens (at-sign + name) come from src/ui/Theme.cpp.
+
+   How red is used (the one accent), everywhere in the app:
+     solid red fill   the camera is tracking right now (confirmed by the camera)
+     red outline      asked for, not confirmed yet (on its way)
+     red text         something went wrong
+   Everything else, including the selected option of a choice and on/off view
+   toggles, is white and grey. */
 
 QWidget {
     color: @text;
@@ -34,29 +41,22 @@ QLabel#Message[error="true"] {
     font-weight: 600;
 }
 
-/* status pills */
+/* status: a dot and words, not buttons */
 QLabel[role="pill"] {
-    border: 1px solid @border;
-    border-radius: 10px;
-    padding: 1px 9px;
     font-size: 12px;
     color: @muted;
-    background: transparent;
-    max-height: 20px;
+    padding: 0 2px;
 }
 QLabel[role="pill"][tone="on"] {
-    color: #ffffff;
-    background: @accent;
-    border-color: @accent;
+    color: @text;
+    font-weight: 600;
 }
 QLabel[role="pill"][tone="ok"] {
     color: @text;
-    border-color: #3a3a40;
 }
 QLabel[role="pill"][tone="bad"] {
     color: @accentText;
-    border-color: @accentPressed;
-    background: @accentDeep;
+    font-weight: 600;
 }
 
 /* ---- cards ---- */
@@ -75,8 +75,14 @@ QLabel[role="cardNote"] {
     color: @muted;
     font-size: 12px;
 }
+/* on its way: plain white words, never red (red text means an error) */
 QLabel[role="cardNote"][pending="true"] {
+    color: @text;
+    font-style: italic;
+}
+QLabel[role="cardNote"][error="true"] {
     color: @accentText;
+    font-weight: 600;
 }
 QLabel[role="value"] {
     font-size: 15px;
@@ -86,58 +92,79 @@ QLabel[role="hint"] {
     color: @muted;
     font-size: 12px;
 }
+QLabel[role="hint"][error="true"] {
+    color: @accentText;
+    font-weight: 600;
+}
 
 /* ---- buttons ---- */
 QPushButton {
     background: @surface2;
-    border: 1px solid @border;
+    border: 1px solid @line;
     border-radius: 7px;
     padding: 6px 12px;
     min-height: 20px;
 }
 QPushButton:hover {
     background: @surface3;
-    border-color: #3a3a40;
 }
 QPushButton:pressed {
-    background: @accentDeep;
-    border-color: @accentPressed;
+    background: @track;
 }
+/* a selected option: white outline, never red */
 QPushButton:checked {
-    background: @accent;
-    border-color: @accent;
-    color: #ffffff;
+    background: @surface3;
+    border: 2px solid @text;
+    color: @text;
 }
-QPushButton:checked:hover {
-    background: @accentHover;
+/* asked for, not confirmed yet */
+QPushButton[pending="true"] {
+    background: transparent;
+    border: 2px dashed @accent;
+    color: @text;
 }
-QPushButton:disabled {
-    color: @dim;
-    background: @surface;
-    border-color: @surface2;
-}
-QPushButton:checked:disabled {
-    background: @accentDeep;
-    border-color: @accentDeep;
-    color: @muted;
+QPushButton:focus {
+    border: 2px solid @focus;
 }
 
-/* the big tracking switch */
+/* the tracking switch: words on the left, a switch drawn on the right */
 QPushButton[role="primary"] {
     min-height: 40px;
     font-size: 15px;
     font-weight: 700;
     border-radius: 9px;
+    text-align: left;
+    padding-left: 16px;
+    padding-right: 70px;
 }
-/* wake / sleep in the header */
-QPushButton[role="power"][asleep="true"] {
+QPushButton[role="primary"][live="true"] {
     background: @accent;
-    border-color: @accent;
+    border: 1px solid @accent;
     color: #ffffff;
+}
+QPushButton[role="primary"][live="true"]:hover {
+    background: @accentHover;
+}
+QPushButton[role="primary"][live="true"]:focus {
+    border: 2px solid @focus;
+}
+QPushButton[role="primary"][pending="true"] {
+    background: transparent;
+    border: 2px dashed @accent;
+}
+QPushButton[role="primary"][pending="true"]:focus {
+    border: 2px solid @focus;
+}
+
+/* wake: the one thing to do while the camera sleeps (white, not red) */
+QPushButton[role="power"][asleep="true"] {
+    background: @text;
+    border-color: @text;
+    color: @bg;
     font-weight: 700;
 }
 QPushButton[role="power"][asleep="true"]:hover {
-    background: @accentHover;
+    background: #ffffff;
 }
 QPushButton[role="segment"] {
     padding: 6px 8px;
@@ -151,10 +178,8 @@ QPushButton[role="ghost"]:hover {
     color: @text;
     background: @surface2;
 }
-QPushButton[role="ghost"]:checked {
-    color: @accentText;
-    background: transparent;
-    border-color: transparent;
+QPushButton[role="ghost"]:focus {
+    border: 2px solid @focus;
 }
 /* view toggles (preview, mirror, save mode): quieter than camera actions */
 QPushButton[role="toggle"] {
@@ -167,45 +192,93 @@ QPushButton[role="toggle"]:hover {
     color: @text;
 }
 QPushButton[role="toggle"]:checked {
-    background: @accentDeep;
-    border-color: @accentPressed;
+    background: @surface3;
+    border: 2px solid @text;
     color: @text;
 }
-QPushButton[role="toggle"]:checked:hover {
-    background: #3a1215;
+QPushButton[role="toggle"]:focus {
+    border: 2px solid @focus;
 }
 QPushButton[role="preset"] {
     padding: 6px 6px;
     text-align: center;
+}
+QPushButton[role="preset"][empty="true"] {
+    color: @muted;
+}
+/* save mode armed: every slot offers "save here" */
+QPushButton[role="preset"][armed="true"] {
+    background: transparent;
+    border: 2px dashed @text;
+    color: @text;
+}
+QPushButton[role="overlay"] {
+    background: @text;
+    border-color: @text;
+    color: @bg;
+    font-weight: 700;
+    padding: 7px 16px;
+}
+QPushButton[role="overlay"]:hover {
+    background: #ffffff;
+}
+QPushButton[role="overlay"]:focus {
+    border: 2px solid @accentText;
 }
 QFrame#Bar {
     background: @surface;
     border: 1px solid @border;
     border-radius: 10px;
 }
-QPushButton[role="preset"][empty="true"] {
-    color: @muted;
+
+/* Disabled last, so it wins over every role above. */
+QPushButton:disabled,
+QPushButton[role="toggle"]:disabled,
+QPushButton[role="preset"]:disabled,
+QPushButton[role="preset"][empty="true"]:disabled,
+QPushButton[role="segment"]:disabled,
+QPushButton[role="primary"]:disabled,
+QPushButton[role="power"]:disabled {
+    color: @dim;
+    background: transparent;
+    border: 1px dashed @border;
+    font-weight: 400;
+}
+QPushButton:checked:disabled,
+QPushButton[role="primary"][live="true"]:disabled {
+    color: @dim;
+    background: transparent;
+    border: 1px solid @dim;
 }
 
 /* ---- slider ---- */
+QSlider:horizontal {
+    min-height: 24px;
+}
 QSlider::groove:horizontal {
     height: 4px;
-    background: @surface3;
+    background: @track;
     border-radius: 2px;
 }
 QSlider::sub-page:horizontal {
-    background: @accent;
+    background: @text;
     border-radius: 2px;
 }
 QSlider::sub-page:horizontal:disabled {
     background: @dim;
 }
+QSlider::add-page:horizontal:disabled {
+    background: @border;
+}
 QSlider::handle:horizontal {
     background: #ffffff;
-    width: 16px;
-    height: 16px;
-    margin: -6px 0;
-    border-radius: 8px;
+    width: 18px;
+    height: 18px;
+    margin: -7px 0;
+    border-radius: 9px;
+}
+QSlider::handle:horizontal:focus {
+    border: 2px solid @accentText;
 }
 QSlider::handle:horizontal:disabled {
     background: @dim;
@@ -214,7 +287,7 @@ QSlider::handle:horizontal:disabled {
 /* ---- combo ---- */
 QComboBox {
     background: @surface2;
-    border: 1px solid @border;
+    border: 1px solid @line;
     border-radius: 7px;
     padding: 5px 10px;
     min-height: 20px;
@@ -223,12 +296,21 @@ QComboBox:hover {
     background: @surface3;
 }
 QComboBox[active="true"] {
-    border-color: @accent;
-    color: @accentText;
+    background: @surface3;
+    border: 2px solid @text;
+    font-weight: 600;
+}
+QComboBox[pending="true"] {
+    background: transparent;
+    border: 2px dashed @accent;
+}
+QComboBox:focus {
+    border: 2px solid @focus;
 }
 QComboBox:disabled {
     color: @dim;
-    background: @surface;
+    background: transparent;
+    border: 1px dashed @border;
 }
 QComboBox::drop-down {
     border: 0;
@@ -241,8 +323,8 @@ QComboBox::down-arrow {
 }
 QComboBox QAbstractItemView {
     background: @surface2;
-    border: 1px solid @border;
-    selection-background-color: @accent;
+    border: 1px solid @line;
+    selection-background-color: @surface3;
     selection-color: #ffffff;
     outline: 0;
 }
@@ -250,25 +332,36 @@ QComboBox QAbstractItemView {
 /* ---- check box ---- */
 QCheckBox {
     spacing: 8px;
+    padding: 2px;
+    border: 2px solid transparent;
+    border-radius: 6px;
+}
+QCheckBox:focus {
+    border: 2px solid @focus;
 }
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
     border-radius: 4px;
-    border: 1px solid #45454c;
+    border: 1px solid @line;
     background: @surface2;
 }
 QCheckBox::indicator:checked {
-    background: @accent;
-    border-color: @accent;
+    background: @text;
+    border-color: @text;
     image: url(:/check.svg);
 }
 QCheckBox::indicator:indeterminate {
     background: @surface2;
-    border: 1px dashed @muted;
+    border: 1px solid @muted;
+    image: url(:/dash.svg);
 }
 QCheckBox:disabled {
     color: @dim;
+}
+QCheckBox::indicator:disabled {
+    border: 1px dashed @border;
+    background: transparent;
 }
 
 /* ---- scroll ---- */
@@ -283,13 +376,13 @@ QScrollBar:vertical, QScrollBar:horizontal {
     margin: 0;
 }
 QScrollBar::handle {
-    background: @surface3;
+    background: @track;
     border-radius: 4px;
     min-height: 24px;
     min-width: 24px;
 }
 QScrollBar::handle:hover {
-    background: #3a3a40;
+    background: @line;
 }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
     background: none;
@@ -301,20 +394,20 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QToolTip {
     background: @surface2;
     color: @text;
-    border: 1px solid @border;
+    border: 1px solid @line;
     padding: 4px 6px;
 }
 
 /* shortcut sheet */
 QFrame#Help {
-    background: rgba(12, 12, 13, 240);
-    border: 1px solid @border;
+    background: rgba(12, 12, 13, 245);
+    border: 1px solid @line;
     border-radius: 12px;
 }
 QLabel[role="key"] {
     color: #ffffff;
     background: @surface3;
-    border: 1px solid #3a3a40;
+    border: 1px solid @line;
     border-radius: 5px;
     padding: 1px 7px;
     font-weight: 600;

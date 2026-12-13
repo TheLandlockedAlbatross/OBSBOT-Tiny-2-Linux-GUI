@@ -10,15 +10,23 @@
 
 AimPad::AimPad(QWidget *parent) : QWidget(parent)
 {
-    setCursor(Qt::CrossCursor);
+    setCursor(Qt::OpenHandCursor);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    setToolTip(QStringLiteral("Click or drag to aim the camera. Double-click to recentre. Arrow keys nudge it."));
+    setToolTip(QStringLiteral("Drag to move the camera (Shift: fine). A click alone does nothing. "
+                              "Double-click to recentre. Arrow keys nudge it."));
 }
 
 void AimPad::setRange(double yawMax, double pitchMax)
 {
     m_yawMax = std::max(1.0, yawMax);
-    m_pitchMax = std::max(1.0, pitchMax);
+    setPitchRange(-std::max(1.0, pitchMax), std::max(1.0, pitchMax));
+}
+
+void AimPad::setPitchRange(double pitchMin, double pitchMax)
+{
+    if (pitchMax - pitchMin < 1.0) pitchMax = pitchMin + 1.0;
+    m_pitchLo = pitchMin;
+    m_pitchHi = pitchMax;
     updateGeometry();
     update();
 }
@@ -55,13 +63,14 @@ void AimPad::setCaption(const QString &text)
 
 int AimPad::heightForWidth(int w) const
 {
-    return int(std::round(w * m_pitchMax / m_yawMax));
+    // Wider than this only wastes height; the pad keeps its aspect, centred.
+    return std::min(kMaxHeight, int(std::round(w * (m_pitchHi - m_pitchLo) / (2 * m_yawMax))));
 }
 
 QRectF AimPad::padRect() const
 {
     // Keep the pad's aspect equal to the angle ranges, centred in the widget.
-    const double aspect = m_pitchMax / m_yawMax;
+    const double aspect = (m_pitchHi - m_pitchLo) / (2 * m_yawMax);
     QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
     if (r.height() > r.width() * aspect) {
         const double h = r.width() * aspect;
@@ -79,16 +88,18 @@ QPointF AimPad::pointFor(double yaw, double pitch) const
 {
     const QRectF r = padRect();
     const double x = std::clamp(m_yawSign * yaw / m_yawMax, -1.0, 1.0);
-    const double y = std::clamp(m_pitchSign * pitch / m_pitchMax, -1.0, 1.0);
-    return {r.center().x() + x * r.width() / 2, r.center().y() - y * r.height() / 2};
+    const double top = topPitch(), bottom = bottomPitch();
+    const double t = std::clamp((pitch - top) / (bottom - top), 0.0, 1.0);
+    return {r.center().x() + x * r.width() / 2, r.top() + t * r.height()};
 }
 
 QPointF AimPad::anglesAt(const QPointF &pos) const
 {
     const QRectF r = padRect();
     const double x = std::clamp((pos.x() - r.center().x()) / (r.width() / 2), -1.0, 1.0);
-    const double y = std::clamp((r.center().y() - pos.y()) / (r.height() / 2), -1.0, 1.0);
-    return {m_yawSign * x * m_yawMax, m_pitchSign * y * m_pitchMax};
+    const double t = std::clamp((pos.y() - r.top()) / r.height(), 0.0, 1.0);
+    const double top = topPitch(), bottom = bottomPitch();
+    return {m_yawSign * x * m_yawMax, top + t * (bottom - top)};
 }
 
 void AimPad::paintEvent(QPaintEvent *)
@@ -103,38 +114,44 @@ void AimPad::paintEvent(QPaintEvent *)
     p.fillPath(clip, theme::surface2());
     p.setClipPath(clip);
 
-    // Grid every 30 degrees.
-    QColor grid = theme::border();
-    p.setPen(QPen(grid, 1));
+    // Grid every 30 degrees from straight ahead.
+    p.setPen(QPen(theme::border(), 1));
     for (int d = 30; d < m_yawMax; d += 30)
         for (int s : {-1, 1}) {
-            const double x = pointFor(m_yawSign * s * d, 0).x();
+            const double x = pointFor(s * d, 0).x();
             p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
         }
-    for (int d = 30; d < m_pitchMax; d += 30)
+    for (int d = 30; d < std::max(-m_pitchLo, m_pitchHi); d += 30)
         for (int s : {-1, 1}) {
-            const double y = pointFor(0, m_pitchSign * s * d).y();
+            const double pitch = s * d;
+            if (pitch <= m_pitchLo || pitch >= m_pitchHi) continue;
+            const double y = pointFor(0, pitch).y();
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
         }
-    QColor axis = theme::surface3().lighter(150);
-    p.setPen(QPen(axis, 1));
-    p.drawLine(QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.bottom()));
-    p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y()));
+    p.setPen(QPen(theme::track(), 1));
+    const QPointF centre = pointFor(0, 0);
+    p.drawLine(QPointF(centre.x(), r.top()), QPointF(centre.x(), r.bottom()));
+    p.drawLine(QPointF(r.left(), centre.y()), QPointF(r.right(), centre.y()));
     p.setClipping(false);
-    p.setPen(QPen(theme::border(), 1));
+    p.setPen(QPen(on ? theme::line() : theme::border(), 1));
     p.setBrush(Qt::NoBrush);
     p.drawPath(clip);
 
-    if (!m_caption.isEmpty()) {
-        QFont f = font();
-        f.setPixelSize(11);
-        p.setFont(f);
-        p.setPen(on ? theme::muted() : theme::dim());
-        p.drawText(r.adjusted(8, 0, -8, -5), Qt::AlignLeft | Qt::AlignBottom, m_caption);
-    }
+    QFont f = font();
+    f.setPixelSize(11);
+    p.setFont(f);
+    p.setPen(on ? theme::muted() : theme::dim());
+    if (!m_caption.isEmpty()) p.drawText(r.adjusted(8, 0, -8, -5), Qt::AlignLeft | Qt::AlignBottom, m_caption);
+    // The edge nearest the sleep gesture is the camera's limit, not the pad's.
+    const QString limit = QStringLiteral("%1° %2 limit")
+                              .arg(qRound(std::abs(bottomPitch())))
+                              .arg(bottomPitch() > 0 ? QStringLiteral("down") : QStringLiteral("up"));
+    p.drawText(r.adjusted(8, 0, -8, -5), Qt::AlignRight | Qt::AlignBottom, limit);
 
     if (!m_known) {
         p.setPen(on ? theme::muted() : theme::dim());
+        f.setPixelSize(12);
+        p.setFont(f);
         p.drawText(r, Qt::AlignCenter, QStringLiteral("Position not known yet"));
         return;
     }
@@ -158,26 +175,45 @@ void AimPad::paintEvent(QPaintEvent *)
 void AimPad::mousePressEvent(QMouseEvent *e)
 {
     if (e->button() != Qt::LeftButton) return;
-    m_dragging = true;
-    const QPointF a = anglesAt(e->position());
-    emit aimRequested(a.x(), a.y());
+    m_pressed = true;
+    m_dragging = false;
+    m_pressPos = e->position();
+    // Start from where the camera is going (or is), so a drag moves it by the
+    // drag, wherever on the pad it starts.
+    m_startYaw = m_known ? m_tYaw : 0.0;
+    m_startPitch = m_known ? m_tPitch : 0.0;
 }
 
 void AimPad::mouseMoveEvent(QMouseEvent *e)
 {
-    if (!m_dragging) return;
-    const QPointF a = anglesAt(e->position());
-    emit aimRequested(a.x(), a.y());
+    if (!m_pressed) return;
+    const QPointF d = e->position() - m_pressPos;
+    if (!m_dragging && std::hypot(d.x(), d.y()) < kDeadZone) return;
+    if (!m_dragging) {
+        m_dragging = true;
+        setCursor(Qt::ClosedHandCursor);
+    }
+    const QRectF r = padRect();
+    const double fine = (e->modifiers() & Qt::ShiftModifier) ? kFineFactor : 1.0;
+    const double degPerPxX = 2 * m_yawMax / std::max(1.0, r.width());
+    const double degPerPxY = (bottomPitch() - topPitch()) / std::max(1.0, r.height());
+    const double yaw = std::clamp(m_startYaw + m_yawSign * d.x() * degPerPxX * fine, -m_yawMax, m_yawMax);
+    const double pitch = std::clamp(m_startPitch + d.y() * degPerPxY * fine, m_pitchLo, m_pitchHi);
+    emit aimRequested(yaw, pitch);
 }
 
 void AimPad::mouseReleaseEvent(QMouseEvent *e)
 {
-    if (e->button() == Qt::LeftButton) m_dragging = false;
+    if (e->button() != Qt::LeftButton) return;
+    m_pressed = false;
+    m_dragging = false;
+    setCursor(Qt::OpenHandCursor);
 }
 
 void AimPad::mouseDoubleClickEvent(QMouseEvent *e)
 {
     if (e->button() != Qt::LeftButton) return;
+    m_pressed = false;
     m_dragging = false;
     emit recentreRequested();
 }

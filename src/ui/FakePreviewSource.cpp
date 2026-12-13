@@ -18,6 +18,7 @@ void FakePreviewSource::run(bool on)
         return;
     }
     ++m_opens;
+    m_seenMatches = m_matchCount;
     if (m_busy) {
         m_timer.stop();
         setStatus(Status::Error, QStringLiteral("Another app is using the camera's video."), true);
