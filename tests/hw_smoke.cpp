@@ -2,12 +2,14 @@
 // Not part of the default test run (configure with -DOBSBOT_HW_TESTS=ON).
 // Only runtime state is touched: tracking mode, gimbal, zoom, sleep/wake.
 // Never touches boot mode, auto-sleep, FOV or auto-zoom (they may persist).
-// Leaves the camera tracking a person (human, normal), like `obsbot track`.
+// Puts back what it changes: tracking mode, gimbal position, zoom and
+// sleep state are restored to what they were when it started.
 #include "CameraClient.h"
 #include "SdkBackend.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QSignalSpy>
 #include <QTest>
 #include <cmath>
 #include <cstdio>
@@ -117,31 +119,47 @@ int main(int argc, char **argv)
     c.setTrackMode(TrackMode::Off);
     waitFor("tracking off again", [&] { return c.deviceState().mode == TrackMode::Off; }, 8000, c);
 
-    // Put things back where they were, then ask for single-person tracking.
+    // Single-person tracking: engages if someone is in view, otherwise the
+    // camera drops it and the app must say so quickly (no "Switching" needed).
+    QSignalSpy refused(&c, &CameraClient::trackingRefused);
+    c.setTrackMode(TrackMode::FullBody);
+    QElapsedTimer h;
+    h.start();
+    while (h.elapsed() < 6000 && refused.isEmpty() && c.deviceState().mode != TrackMode::FullBody) QTest::qWait(20);
+    if (c.deviceState().mode == TrackMode::FullBody)
+        std::printf("  ok   human tracking (normal) engaged after %lld ms\n", (long long)h.elapsed());
+    else if (!refused.isEmpty())
+        std::printf("  ok   human tracking refused (nobody in view) and reported in %lld ms; camera left %s\n",
+                    (long long)h.elapsed(), qPrintable(trackModeLabel(c.deviceState().mode)));
+    else {
+        std::printf("  FAIL human tracking neither engaged nor reported\n");
+        ++failures;
+    }
+    if (h.elapsed() > 2000 && c.deviceState().mode != TrackMode::FullBody) {
+        std::printf("  FAIL refusal took %lld ms (want under 2 s)\n", (long long)h.elapsed());
+        ++failures;
+    }
+
+    // Put everything back the way it was.
+    c.setTrackMode(TrackMode::Off);
+    waitFor("tracking off before restoring", [&] { return c.deviceState().mode == TrackMode::Off; }, 8000, c);
     c.aim(first.yaw, first.pitch);
     waitFor("aim restored", [&] {
         return std::abs(c.deviceState().yaw - first.yaw) < 2 && std::abs(c.deviceState().pitch - first.pitch) < 2;
     }, 8000, c);
     c.setZoom(first.zoom);
     waitFor("zoom restored", [&] { return std::abs(c.deviceState().zoom - first.zoom) < 0.06; }, 8000, c);
-
-    int refusals = 0;
-    auto conn = QObject::connect(&c, &CameraClient::message, [&](const QString &m, bool) {
-        if (m.contains(QLatin1String("needs to see a person"))) ++refusals;
-    });
-    c.setTrackMode(TrackMode::FullBody);
-    QElapsedTimer h;
-    h.start();
-    while (h.elapsed() < 6000 && refusals == 0 && c.deviceState().mode != TrackMode::FullBody) QTest::qWait(20);
-    QObject::disconnect(conn);
-    if (c.deviceState().mode == TrackMode::FullBody)
-        std::printf("  ok   human tracking (normal) engaged after %lld ms\n", (long long)h.elapsed());
-    else if (refusals)
-        std::printf("  ok   human tracking refused (nobody in view) and reported in %lld ms; camera left %s\n",
-                    (long long)h.elapsed(), qPrintable(trackModeLabel(c.deviceState().mode)));
-    else {
-        std::printf("  FAIL human tracking neither engaged nor reported\n");
-        ++failures;
+    if (isSelectable(first.mode)) {
+        c.setTrackMode(first.mode);
+        // A person mode with nobody in view is dropped by the camera; that is
+        // the state it was in, so only report it.
+        QTest::qWait(1500);
+        std::printf("  note tracking mode restored to %s (camera reports %s)\n", qPrintable(trackModeLabel(first.mode)),
+                    qPrintable(trackModeLabel(c.deviceState().mode)));
+    }
+    if (first.run == RunState::Asleep) {
+        c.setAwake(false);
+        waitFor("asleep again, as found", [&] { return c.deviceState().run == RunState::Asleep; }, 8000, c);
     }
 
     std::printf("hw_smoke: %s (%d failure%s) in %.1f s\n", failures ? "FAILED" : "passed", failures,
