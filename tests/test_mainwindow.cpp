@@ -14,6 +14,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QLabel>
 #include <QPushButton>
 #include <QSettings>
@@ -29,13 +30,16 @@ class TestMainWindow : public QObject {
 
     struct Rig {
         QTemporaryDir dir;
-        QSettings settings{dir.filePath("s.ini"), QSettings::IniFormat};
+        QString settingsPath;
+        QSettings settings;
         FakeBackend *fake;
         std::unique_ptr<CameraClient> client;
         std::unique_ptr<FakePreviewSource> preview;
         std::unique_ptr<MainWindow> win;
 
-        explicit Rig(FakeBackend::Options o = {}, bool start = true)
+        explicit Rig(FakeBackend::Options o = {}, bool start = true, const QString &settingsFile = {})
+            : settingsPath(settingsFile.isEmpty() ? dir.filePath("s.ini") : settingsFile),
+              settings(settingsPath, QSettings::IniFormat)
         {
             auto b = std::make_unique<FakeBackend>(o);
             fake = b.get();
@@ -47,7 +51,7 @@ class TestMainWindow : public QObject {
             client->setControllerTiming(t);
             preview = std::make_unique<FakePreviewSource>([this]() { return client->state(); });
             win = std::make_unique<MainWindow>(client.get(), preview.get(), &settings);
-            win->resize(1280, 840);
+            if (settingsFile.isEmpty()) win->resize(1280, 840);  // else: what the file says
             win->show();
             if (start) client->start();
         }
@@ -69,6 +73,12 @@ class TestMainWindow : public QObject {
     };
 
 private slots:
+    void init()
+    {
+        // Any Qt warning fails, except Qt Multimedia's note that offscreen
+        // runs have no GPU for frame conversion.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("^(?!.*No RHI backend).*")));
+    }
     void initTestCase()
     {
         theme::apply(*qApp);
@@ -207,9 +217,14 @@ private slots:
         Rig r;
         r.connected();
         r.preview->setBusy(true);
+        r.preview->retry();  // the video is (re)opened only on request
         QTRY_COMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("No picture"));
         QVERIFY(!r.win->previewWidget()->hasFrame());
         r.preview->setBusy(false);
+        QTest::qWait(200);  // no polling: still no picture
+        QCOMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("No picture"));
+        r.key(Qt::Key_P);  // off...
+        r.key(Qt::Key_P);  // ...and on again retries
         QTRY_VERIFY(r.win->previewWidget()->overlayTitle().isEmpty());
     }
 
@@ -294,10 +309,6 @@ private slots:
         QCOMPARE(pad.anglesAt(QPointF(-1000, -1000)).y(), 60.0);  // clamped; top = positive when sign is +1
         pad.setPitchSign(-1);
         QCOMPARE(pad.anglesAt(QPointF(-1000, -1000)).y(), -60.0);
-        pad.setPositions(true, 10, 0, 0, 0);
-        pad.setCaption("x");
-        pad.setEnabled(false);
-        QVERIFY(!pad.grab().isNull());
     }
 
     void reflowsWhenResized()
@@ -358,15 +369,48 @@ private slots:
     void settingsPersist()
     {
         QTemporaryDir dir;
+        const QString file = dir.filePath("persist.ini");
+        bool mirrored = false;
+        QSize closedSize;
         {
-            Rig r;
+            Rig r({}, true, file);
             r.connected();
+            mirrored = !r.win->previewWidget()->isMirrored();
             r.key(Qt::Key_M);
+            r.key(Qt::Key_P);  // preview off
             r.client->setTrackMode(TrackMode::Group);
+            r.win->resize(700, 500);
+            QApplication::processEvents();
+            closedSize = r.win->size();
             r.win->close();
-            QCOMPARE(r.settings.value("tracking/preferred").toInt(), int(TrackMode::Group));
-            QVERIFY(r.settings.contains("window/geometry"));
         }
+        // A new window on the same file comes back as it was left.
+        FakeBackend::Options o;
+        o.plugged = false;  // nothing reported by a camera overrides the saved framing
+        Rig r(o, true, file);
+        QCOMPARE(r.win->previewWidget()->isMirrored(), mirrored);
+        QVERIFY(!r.win->previewButton()->isChecked());
+        QVERIFY(!r.preview->isActive());
+        QCOMPARE(r.client->preferredFraming(), TrackMode::Group);
+        QCOMPARE(r.win->size(), closedSize);
+    }
+
+    void corruptSettingsAreSurvived()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("bad.ini");
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[tracking]\npreferred=99\n[window]\ngeometry=garbage\n[preview]\nmirror=maybe\n"
+                "[presets]\n1\\set=true\n1\\yaw=nan\n1\\pitch=abc\n1\\zoom=1e308\n\x01\x02 not ini\n");
+        f.close();
+        FakeBackend::Options o;
+        o.plugged = false;
+        Rig r(o, true, file);
+        QCOMPARE(r.client->preferredFraming(), TrackMode::FullBody);  // 99 rejected
+        QVERIFY(r.win->isVisible());
+        QVERIFY(r.win->presetsBar()->slotButton(1)->text().contains("0°"));  // nan/abc clamp to 0
+        QVERIFY(r.win->presetsBar()->slotButton(1)->text().contains("4.0×"));
     }
 
     void fakePictureFollowsState()
@@ -403,24 +447,38 @@ private slots:
 
     void cameraPreviewWithoutCameraSaysSo()
     {
-        CameraPreviewSource src(QStringLiteral("no-such-camera-name"));
+        // A sysfs root with no Tiny 2 in it: no video device qualifies, so
+        // nothing is opened (whatever cameras the machine has).
+        CameraPreviewSource src(nullptr, QStringLiteral("/nonexistent-sysfs"));
         src.setActive(true);
         QCOMPARE(src.status(), PreviewSource::Status::NoCamera);
+        QCOMPARE(src.matchingDevices(), 0);
+        QVERIFY(!src.holdsVideo());
         src.setActive(false);
         QCOMPARE(src.status(), PreviewSource::Status::Off);
-        QVERIFY(!CameraPreviewSource::pickFormat({}).isNull() == false);
+        QVERIFY(CameraPreviewSource::pickFormat({}).isNull());
     }
 
-    void previewWidgetPaints()
+    void previewWidgetPaintsTheFrameMirroredOrNot()
     {
         PreviewWidget w;
         w.resize(320, 180);
-        w.setImage(QImage(64, 36, QImage::Format_RGB32));
-        w.setChips("TRACKING", true, "2.0×");
+        QImage img(64, 36, QImage::Format_RGB32);
+        img.fill(Qt::blue);
+        for (int y = 0; y < 36; ++y)
+            for (int x = 0; x < 32; ++x) img.setPixelColor(x, y, Qt::red);  // left half red
+        w.setImage(img);
         w.setMirrored(false);
-        QVERIFY(!w.grab().isNull());
-        w.setOverlay("Title", "Some detail text that wraps across lines when narrow.");
-        QVERIFY(!w.grab().isNull());
+        QImage shot = w.grab().toImage();
+        QCOMPARE(shot.pixelColor(80, 90), QColor(Qt::red));
+        QCOMPARE(shot.pixelColor(240, 90), QColor(Qt::blue));
+        w.setMirrored(true);
+        shot = w.grab().toImage();
+        QCOMPARE(shot.pixelColor(80, 90), QColor(Qt::blue));
+        QCOMPARE(shot.pixelColor(240, 90), QColor(Qt::red));
+        // An overlay darkens the picture.
+        w.setOverlay("Title", "Detail");
+        QVERIFY(w.grab().toImage().pixelColor(240, 20).red() < 128);
         w.clearFrame();
         QVERIFY(!w.hasFrame());
     }

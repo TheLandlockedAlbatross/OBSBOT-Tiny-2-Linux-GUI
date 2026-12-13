@@ -394,7 +394,7 @@ void MainWindow::updateOverlay()
         detail = QStringLiteral("Press P to show the picture. While it is off, other apps can use the camera's video.");
     } else if (st == St::Error) {
         title = QStringLiteral("No picture");
-        detail = m_source->errorText() + QStringLiteral(" Controls still work. Retrying every few seconds.");
+        detail = m_source->errorText() + QStringLiteral(" Controls still work. Press P twice, or come back to this window, to try again.");
     } else if (st == St::NoCamera) {
         title = QStringLiteral("No picture");
         detail = QStringLiteral("The camera's video device was not found. Controls still work.");

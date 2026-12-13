@@ -10,16 +10,17 @@ FakePreviewSource::FakePreviewSource(StateFn state, QObject *parent) : PreviewSo
     connect(&m_timer, &QTimer::timeout, this, &FakePreviewSource::tick);
 }
 
-void FakePreviewSource::setActive(bool on)
+void FakePreviewSource::run(bool on)
 {
-    m_active = on;
     if (!on) {
         m_timer.stop();
         setStatus(Status::Off);
         return;
     }
+    ++m_opens;
     if (m_busy) {
-        setStatus(Status::Error, QStringLiteral("Another app is using the camera's video."));
+        m_timer.stop();
+        setStatus(Status::Error, QStringLiteral("Another app is using the camera's video."), true);
         return;
     }
     setStatus(Status::Starting);
@@ -30,7 +31,6 @@ void FakePreviewSource::setActive(bool on)
 void FakePreviewSource::setBusy(bool busy)
 {
     m_busy = busy;
-    if (m_active) setActive(true);
 }
 
 void FakePreviewSource::tick()

@@ -5,6 +5,8 @@
 #include "CameraTypes.h"
 #include "PreviewSource.h"
 
+#include <QTimer>
+
 #include <functional>
 
 class FakePreviewSource : public PreviewSource {
@@ -12,13 +14,19 @@ class FakePreviewSource : public PreviewSource {
 public:
     using StateFn = std::function<obsbot::CameraState()>;
     explicit FakePreviewSource(StateFn state, QObject *parent = nullptr);
-    void setActive(bool on) override;
-    void setBusy(bool busy);  // pretend another app holds the video
+    // Pretend another app holds the video. Like the real device, this is only
+    // noticed when the preview (re)opens it; it is not polled.
+    void setBusy(bool busy);
+    int openCount() const { return m_opens; }  // how often the "device" was opened
 
     static QImage render(const obsbot::CameraState &s, const QSize &size);
 
+protected:
+    void run(bool on) override;
+
 private:
     void tick();
+    int m_opens = 0;
     StateFn m_state;
     QTimer m_timer;
     bool m_busy = false;
