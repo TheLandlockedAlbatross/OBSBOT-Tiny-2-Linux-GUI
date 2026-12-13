@@ -297,6 +297,10 @@ void MainWindow::buildUi()
     order << m_presets->saveModeButton() << m_preview->overlayButton() << m_previewBtn << m_mirrorBtn << m_power
           << m_messageAction << m_helpBtn;
     for (int i = 1; i < order.size(); ++i) QWidget::setTabOrder(order[i - 1], order[i]);
+    // Start with no control focused (no ring on a random button); the window
+    // shortcuts work and Tab starts at the tracking switch.
+    setFocusPolicy(Qt::StrongFocus);
+    setFocus(Qt::OtherFocusReason);
 }
 
 QWidget *MainWindow::buildHelp()

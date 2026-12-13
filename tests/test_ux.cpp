@@ -306,6 +306,11 @@ private slots:
         r.connected();
         r.win->activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(r.win.get()));
+        // No control has focus at start (no stray ring), and Tab starts at the switch.
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(r.win.get()));
+        const QImage unfocused = r.win->trackingCard()->toggle()->grab().toImage();
+        QTest::keyClick(r.win.get(), Qt::Key_Tab);
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(r.win->trackingCard()->toggle()));
         auto *tc = r.win->trackingCard();
         auto *zc = r.win->zoomCard();
         QList<QWidget *> want = {tc->toggle(), tc->framing()->button(int(TrackMode::FullBody)), tc->more(),
@@ -314,7 +319,6 @@ private slots:
                                  r.win->presetsBar()->slotButton(1), r.win->presetsBar()->saveModeButton(),
                                  r.win->previewButton(), r.win->mirrorButton(), r.win->powerButton(),
                                  r.win->helpButton()};
-        const QImage unfocused = tc->toggle()->grab().toImage();
         tc->toggle()->setFocus(Qt::TabFocusReason);
         QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(tc->toggle()));
         // The ring: a white edge that was not there before.
