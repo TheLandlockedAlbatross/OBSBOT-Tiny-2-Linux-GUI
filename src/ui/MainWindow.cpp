@@ -201,6 +201,15 @@ void MainWindow::buildUi()
     h->addSpacing(10);
     h->addWidget(m_power);
     rootLayout->addWidget(m_header);
+    // A standing warning (two cameras) that no passing message may hide.
+    m_noticeBar = new QLabel(m_root);
+    m_noticeBar->setObjectName(QStringLiteral("Notice"));
+    m_noticeBar->setProperty("role", "hint");
+    m_noticeBar->setProperty("error", true);
+    m_noticeBar->setWordWrap(true);
+    m_noticeBar->setContentsMargins(16, 6, 16, 6);
+    m_noticeBar->hide();
+    rootLayout->addWidget(m_noticeBar);
 
     // Body: preview plus the control cards.
     m_bodyWidget = new QWidget(m_root);
@@ -274,11 +283,16 @@ void MainWindow::buildUi()
     // Tab order: the cards in reading order, then positions, the picture's
     // own button, the header and the footer. A segmented control is one tab
     // stop; the arrow keys move between its options.
-    QList<QWidget *> order = {m_tracking->toggle(), m_tracking->framing()->button(int(TrackMode::FullBody)),
-                              m_tracking->more()};
+    // (Qt gives the tab stop to whichever option last had focus, so all of
+    // them sit together in the chain.)
+    QList<QWidget *> order = {m_tracking->toggle()};
+    for (TrackMode m : {TrackMode::FullBody, TrackMode::UpperBody, TrackMode::CloseUp, TrackMode::Group})
+        order << m_tracking->framing()->button(int(m));
+    order << m_tracking->more();
     for (int i = 0; i < 4; ++i) order << m_aim->arrowButton(i);
     order << m_aim->recentreButton() << m_zoom->minusButton() << m_zoom->slider() << m_zoom->plusButton()
-          << m_zoom->autoZoom() << m_zoom->fov()->button(int(Fov::Wide86));
+          << m_zoom->autoZoom();
+    for (Fov f : {Fov::Wide86, Fov::Medium78, Fov::Narrow65}) order << m_zoom->fov()->button(int(f));
     for (int s = 1; s <= PresetStore::kSlots; ++s) order << m_presets->slotButton(s);
     order << m_presets->saveModeButton() << m_preview->overlayButton() << m_previewBtn << m_mirrorBtn << m_power
           << m_messageAction << m_helpBtn;
@@ -395,10 +409,6 @@ void MainWindow::setMessageText(const QString &text, bool error)
     m_messageError = error;
     QString shown = text;
     bool err = error;
-    if (shown.isEmpty() && !m_notice.isEmpty()) {
-        shown = m_notice;
-        err = true;
-    }
     const QString full = err && !shown.isEmpty() ? QStringLiteral("!  ") + shown : shown;
     const int w = std::max(80, m_message->width());
     const QString elided = m_message->fontMetrics().elidedText(full, Qt::ElideRight, w);
@@ -503,7 +513,7 @@ void MainWindow::updateHeader()
 
     const bool compact = w < 700;
     const TrackMode want = m_client->requestedState().mode;
-    if (!d.connected || d.mode == TrackMode::Unknown) {
+    if (!d.connected || d.mode == TrackMode::Unknown || !responding) {
         setPill(m_pillTrack, {}, "");
         setDot(m_dotTrack, Dot::None);
     } else if (d.run == RunState::Asleep) {
@@ -560,7 +570,9 @@ void MainWindow::updateNotice()
                 .arg(m_source->matchingDevices());
     if (n == m_notice) return;
     m_notice = n;
-    setMessageText(m_messageFull, m_messageError);
+    m_noticeBar->setText(n.isEmpty() ? n : QStringLiteral("!  ") + n);
+    m_noticeBar->setVisible(!n.isEmpty());
+    applyLayout(true);
 }
 
 void MainWindow::updateOverlay()
@@ -698,7 +710,8 @@ void MainWindow::applyLayout(bool force)
 
     // Everything is computed from the window size, so this never feeds back.
     const int W = width();
-    const int bodyH = height() - m_header->sizeHint().height() - m_footer->sizeHint().height();
+    const int noticeH = m_noticeBar->isVisible() ? m_noticeBar->heightForWidth(width()) : 0;
+    const int bodyH = height() - m_header->sizeHint().height() - m_footer->sizeHint().height() - noticeH;
     const int innerW = W - 24, innerH = bodyH - 24;
     const int presetsH = m_presets->sizeHint().height() + 10;
     // A layout only "fits" if the picture keeps a fair share of the height.

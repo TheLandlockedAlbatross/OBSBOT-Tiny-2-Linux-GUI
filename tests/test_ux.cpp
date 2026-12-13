@@ -322,16 +322,31 @@ private slots:
         QVERIFY(focused != unfocused);
         QVERIFY(near(focused.pixelColor(focused.width() / 2, 0), QColor(Qt::white), 30) ||
                 near(focused.pixelColor(focused.width() / 2, 1), QColor(Qt::white), 30));
+        // Selected and focused look different: selection is a light grey fill,
+        // focus a white ring. (Both used to be a white outline.)
+        QPushButton *sel = tc->framing()->button(int(TrackMode::UpperBody));
+        QPushButton *unsel = tc->framing()->button(int(TrackMode::Group));
+        QVERIFY(sel->isChecked());
+        auto fillOf = [](QWidget *w) { return w->grab().toImage().pixelColor(6, w->height() / 2); };
+        QVERIFY2(near(fillOf(sel), theme::muted()), qPrintable(fillOf(sel).name()));
+        QVERIFY(fillOf(unsel).lightness() < 60);
+        unsel->setFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(unsel->hasFocus());
+        QVERIFY(fillOf(unsel).lightness() < 60);  // focus does not look selected
+        tc->toggle()->setFocus(Qt::TabFocusReason);
         QSet<QWidget *> seen;
         for (int i = 0; i < 80; ++i) {
             seen.insert(QApplication::focusWidget());
             QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
         }
+        // A segmented control is one tab stop: the option that last had focus.
+        want.replace(1, unsel);
         for (QWidget *w : want) QVERIFY2(seen.contains(w), qPrintable(w->metaObject()->className() + QStringLiteral(" ") + w->toolTip()));
         // Tab order follows the cards: the switch, then its framing options.
         tc->toggle()->setFocus(Qt::TabFocusReason);
         QTest::keyClick(tc->toggle(), Qt::Key_Tab);
-        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(tc->framing()->button(int(TrackMode::FullBody))));
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(unsel));
+        tc->framing()->button(int(TrackMode::FullBody))->setFocus(Qt::TabFocusReason);
         // Inside a segmented control the arrow keys reach every option.
         for (int i = 0; i < 3; ++i) QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right);
         QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(tc->framing()->button(int(TrackMode::Group))));
@@ -541,6 +556,10 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(r.win->connectionPill()->text(), QStringLiteral("Not responding"), 2500);
         QCOMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("The camera is not answering"));
         QVERIFY(r.win->windowTitle().contains(QStringLiteral("Not responding")));
+        // Its last word is not shown as "tracking now".
+        QVERIFY(r.win->trackingPill()->isHidden());
+        QCOMPARE(r.win->trackingCard()->toggle()->look(), SwitchButton::Look::Off);
+        QVERIFY(!hasSolidRed(r.win->grab().toImage()));
         r.fake->setLatency(0);
         QTRY_COMPARE_WITH_TIMEOUT(r.win->connectionPill()->text(), QStringLiteral("Connected"), 6000);
     }
@@ -554,8 +573,14 @@ private slots:
         r.preview->setMatchingDevices(2);
         r.preview->retry();
         QTRY_VERIFY(r.win->notice().contains(QStringLiteral("2 OBSBOT cameras")));
-        QTRY_VERIFY(r.win->messageLabel()->toolTip().contains(QStringLiteral("2 OBSBOT cameras")) ||
-                    !r.win->messageLabel()->text().isEmpty());
+        // It stays in view under the header, whatever passing message is up.
+        r.win->showMessage(QStringLiteral("Saved position 2."), false);
+        QVERIFY(r.win->noticeBar()->isVisible());
+        QVERIFY(r.win->noticeBar()->text().contains(QStringLiteral("2 OBSBOT cameras")));
+        QVERIFY(r.win->noticeBar()->y() >= r.win->header()->geometry().bottom());
+        r.preview->setMatchingDevices(1);
+        r.preview->retry();
+        QTRY_VERIFY(r.win->noticeBar()->isHidden());
     }
 
     // Finding 13: "not connected" only said to plug it in.

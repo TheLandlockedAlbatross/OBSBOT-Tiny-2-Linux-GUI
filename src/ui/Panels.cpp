@@ -250,7 +250,10 @@ TrackingCard::TrackingCard(CameraClient *client, QWidget *parent) : Card(QString
 bool TrackingCard::confirmedTracking() const
 {
     const CameraState &d = m_client->deviceState();
-    return d.connected && isTracking(d.mode) && d.mode != TrackMode::Switching && d.run != RunState::Asleep;
+    // A camera that does not answer may have stopped: its last word is not
+    // shown as "tracking now".
+    return d.connected && m_client->isResponding() && isTracking(d.mode) && d.mode != TrackMode::Switching &&
+           d.run != RunState::Asleep;
 }
 
 void TrackingCard::nextFraming()
@@ -292,6 +295,8 @@ void TrackingCard::refresh()
     SwitchButton::Look look = SwitchButton::Look::Off;
     if (!d.connected || d.mode == TrackMode::Unknown) {
         label = QStringLiteral("Tracking");
+    } else if (!m_client->isResponding()) {
+        label = QStringLiteral("Tracking (no answer)");
     } else if (asleep) {
         label = isTracking(d.mode) ? QStringLiteral("Tracking paused") : QStringLiteral("Tracking off");
     } else if (phase == CameraClient::TrackingPhase::Starting) {
@@ -418,7 +423,7 @@ void AimCard::refresh()
     m_pad->setPositions(s.gimbalKnown && s.connected, s.yaw, s.pitch, d.gimbalKnown ? d.yaw : s.yaw,
                         d.gimbalKnown ? d.pitch : s.pitch);
 
-    m_pad->setCaption(s.connected && isTracking(d.mode) ? QStringLiteral("Tracking is steering") : QString());
+    m_pad->setCaption(s.connected && m_client->isResponding() && isTracking(d.mode) && d.run != RunState::Asleep ? QStringLiteral("Tracking is steering") : QString());
 
     const bool pending = m_client->isPending(CameraClient::FieldAim);
     if (pending) {
@@ -534,7 +539,9 @@ void ZoomCard::refresh()
     else if (m_zoomFailed) setNote(QStringLiteral("Zoom did not change"), Note::Error);
     else setNote(QString());
 
-    const QString anote = s.connected && !s.autoZoom.has_value() ? QStringLiteral("Unknown · click to set") : QString();
+    const QString anote = s.connected && !s.autoZoom.has_value()
+                              ? (can ? QStringLiteral("Unknown · click to set") : QStringLiteral("Unknown"))
+                              : QString();
     if (m_autoNote->text() != anote) m_autoNote->setText(anote);
     {
         QSignalBlocker b(m_auto);

@@ -53,6 +53,7 @@ public:
     int cardColumns() const { return m_columns; }
     // A standing notice (e.g. two cameras) shown whenever no message is up.
     QString notice() const { return m_notice; }
+    QLabel *noticeBar() const { return m_noticeBar; }
 
     // For tests and screenshots.
     TrackingCard *trackingCard() const { return m_tracking; }
@@ -132,6 +133,7 @@ private:
     QString m_messageFull;
     bool m_messageError = false;
     QString m_notice;
+    QLabel *m_noticeBar = nullptr;
     QTimer m_messageTimer;
     bool m_narrow = false;
     int m_columns = 0;

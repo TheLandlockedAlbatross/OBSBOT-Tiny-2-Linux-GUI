@@ -4,8 +4,10 @@
      solid red fill   the camera is tracking right now (confirmed by the camera)
      red outline      asked for, not confirmed yet (on its way)
      red text         something went wrong
-   Everything else, including the selected option of a choice and on/off view
-   toggles, is white and grey. */
+   Everything else is white and grey:
+     light grey fill  the selected option of a choice, a view toggle that is on
+     white ring       keyboard focus
+     white fill       the one thing to do now (Wake, Try again, Show preview) */
 
 QWidget {
     color: @text;
@@ -111,11 +113,15 @@ QPushButton:hover {
 QPushButton:pressed {
     background: @track;
 }
-/* a selected option: white outline, never red */
+/* a selected option: light grey fill, never red */
 QPushButton:checked {
-    background: @surface3;
-    border: 2px solid @text;
-    color: @text;
+    background: @muted;
+    border: 1px solid @muted;
+    color: @bg;
+}
+QPushButton:checked:hover {
+    background: @text;
+    border-color: @text;
 }
 /* asked for, not confirmed yet */
 QPushButton[pending="true"] {
@@ -192,9 +198,13 @@ QPushButton[role="toggle"]:hover {
     color: @text;
 }
 QPushButton[role="toggle"]:checked {
-    background: @surface3;
-    border: 2px solid @text;
-    color: @text;
+    background: @muted;
+    border: 1px solid @muted;
+    color: @bg;
+}
+QPushButton[role="toggle"]:checked:hover {
+    background: @text;
+    border-color: @text;
 }
 QPushButton[role="toggle"]:focus {
     border: 2px solid @focus;
@@ -223,7 +233,7 @@ QPushButton[role="overlay"]:hover {
     background: #ffffff;
 }
 QPushButton[role="overlay"]:focus {
-    border: 2px solid @accentText;
+    border: 3px solid @surface3;
 }
 QFrame#Bar {
     background: @surface;
@@ -272,13 +282,15 @@ QSlider::add-page:horizontal:disabled {
 }
 QSlider::handle:horizontal {
     background: #ffffff;
-    width: 18px;
-    height: 18px;
+    border: 2px solid #ffffff;
+    width: 14px;
+    height: 14px;
     margin: -7px 0;
     border-radius: 9px;
 }
+/* focused: a white ring instead of a white dot */
 QSlider::handle:horizontal:focus {
-    border: 2px solid @accentText;
+    background: @surface3;
 }
 QSlider::handle:horizontal:disabled {
     background: @dim;
