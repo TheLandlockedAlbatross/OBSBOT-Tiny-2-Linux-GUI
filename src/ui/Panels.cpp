@@ -9,6 +9,7 @@
 #include <QContextMenuEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMouseEvent>
@@ -67,6 +68,36 @@ void QuietSlider::wheelEvent(QWheelEvent *e)
         return;
     }
     QSlider::wheelEvent(e);
+}
+
+namespace {
+// A focused control that uses the bare arrow keys claims them before the
+// window's aim shortcuts see them.
+bool claimArrows(QEvent *e)
+{
+    if (e->type() != QEvent::ShortcutOverride) return false;
+    auto *k = static_cast<QKeyEvent *>(e);
+    if (k->modifiers() & ~Qt::KeypadModifier) return false;
+    switch (k->key()) {
+    case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up: case Qt::Key_Down:
+    case Qt::Key_PageUp: case Qt::Key_PageDown: case Qt::Key_Home: case Qt::Key_End:
+        e->accept();
+        return true;
+    default: return false;
+    }
+}
+}  // namespace
+
+bool QuietSlider::event(QEvent *e)
+{
+    if (claimArrows(e)) return true;
+    return QSlider::event(e);
+}
+
+bool QuietComboBox::event(QEvent *e)
+{
+    if (claimArrows(e)) return true;
+    return QComboBox::event(e);
 }
 
 void QuietComboBox::wheelEvent(QWheelEvent *e)

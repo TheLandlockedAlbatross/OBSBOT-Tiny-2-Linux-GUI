@@ -2,6 +2,7 @@
 
 #include <QButtonGroup>
 #include <QGridLayout>
+#include <QKeyEvent>
 #include <QPushButton>
 #include <QStyle>
 
@@ -27,6 +28,8 @@ QPushButton *SegmentedControl::addOption(int id, const QString &text, const QStr
     b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     if (!toolTip.isEmpty()) b->setToolTip(toolTip);
     m_group->addButton(b, id);
+    b->installEventFilter(this);
+    m_order << b;
     const int n = m_count++;
     if (m_columns <= 0)
         m_layout->addWidget(b, 0, n);
@@ -70,4 +73,32 @@ QPushButton *SegmentedControl::button(int id) const
 int SegmentedControl::count() const
 {
     return m_count;
+}
+
+bool SegmentedControl::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        int step = 0;
+        if (key == Qt::Key_Left || key == Qt::Key_Up) step = -1;
+        if (key == Qt::Key_Right || key == Qt::Key_Down) step = 1;
+        const int i = m_order.indexOf(static_cast<QPushButton *>(watched));
+        if (static_cast<QKeyEvent *>(event)->modifiers() != Qt::NoModifier) step = 0;
+        if (step != 0 && event->type() == QEvent::ShortcutOverride) {
+            event->accept();  // the arrows are ours, not the window's aim shortcuts
+            return true;
+        }
+        if (step != 0 && i >= 0 && !m_order.isEmpty()) {
+            const int n = int(m_order.size());
+            for (int k = 1; k < n; ++k) {
+                QPushButton *next = m_order[((i + step * k) % n + n) % n];
+                if (next->isEnabled() && next->isVisible()) {
+                    next->setFocus(Qt::TabFocusReason);
+                    break;
+                }
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }

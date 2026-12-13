@@ -38,6 +38,7 @@ public:
 
 protected:
     void wheelEvent(QWheelEvent *e) override;
+    bool event(QEvent *e) override;  // with focus, the arrow keys move the slider, not the camera
 };
 
 class QuietComboBox : public QComboBox {
@@ -47,6 +48,7 @@ public:
 
 protected:
     void wheelEvent(QWheelEvent *e) override;
+    bool event(QEvent *e) override;  // with focus, Up/Down pick an option, not aim
 };
 
 // The tracking switch: the words say the state, a switch drawn on the right
@@ -140,6 +142,8 @@ public:
     QLabel *autoNote() const { return m_autoNote; }
     QLabel *value() const { return m_value; }
     SegmentedControl *fov() const { return m_fov; }
+    QPushButton *minusButton() const { return m_minus; }
+    QPushButton *plusButton() const { return m_plus; }
     QLabel *fovNote() const { return m_fovNote; }
 
 private:
@@ -176,6 +180,7 @@ public:
     QPushButton *slotButton(int slot) const { return m_buttons[slot - 1]; }
     QPushButton *saveModeButton() const { return m_saveMode; }
     static constexpr int kArmTimeoutMs = 10000;
+    void setArmTimeoutMs(int ms) { m_armTimer.setInterval(ms); }
 
 signals:
     void message(const QString &text, bool error);

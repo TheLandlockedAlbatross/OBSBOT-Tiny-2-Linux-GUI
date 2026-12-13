@@ -25,7 +25,13 @@ public:
 signals:
     void activated(int id);
 
+protected:
+    // One tab stop for the whole control; the arrow keys move between options
+    // in reading order (Left/Up back, Right/Down on), wrapping round.
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+    QList<QPushButton *> m_order;
     QButtonGroup *m_group;
     QGridLayout *m_layout;
     int m_columns;

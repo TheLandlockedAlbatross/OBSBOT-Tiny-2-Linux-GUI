@@ -2,12 +2,14 @@
 
 #include "AimPad.h"
 #include "Panels.h"
+#include "SegmentedControl.h"
 #include "PreviewSource.h"
 #include "PreviewWidget.h"
 #include "Theme.h"
 
 #include <QApplication>
 #include <QBoxLayout>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QFrame>
 #include <QGridLayout>
@@ -15,6 +17,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSlider>
 #include <QShortcut>
 #include <QStyle>
 #include <algorithm>
@@ -55,7 +58,7 @@ void setDot(QLabel *l, Dot d)
     case Dot::Pending: css = QStringLiteral("background:transparent;border:2px solid %1;").arg(theme::accent().name()); break;
     case Dot::None: break;
     }
-    css += QStringLiteral("border-radius:5px;");
+    css += QStringLiteral("border-radius:6px;");
     if (l->styleSheet() != css) l->setStyleSheet(css);
     l->setProperty("dot", int(d));
     l->setVisible(d != Dot::None);
@@ -107,6 +110,9 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
     });
     if (m_source) {
         connect(m_source, &PreviewSource::imageReady, m_preview, &PreviewWidget::setImage);
+        connect(m_source, &PreviewSource::imageReady, this, [this]() {
+            if (!m_preview->overlayTitle().isEmpty()) updateOverlay();  // the first frame
+        });
         connect(m_preview, &PreviewWidget::resized, m_source, &PreviewSource::setTargetSize);
         connect(m_source, &PreviewSource::statusChanged, this, [this]() {
             if (m_source->status() != PreviewSource::Status::Live) m_preview->clearFrame();
@@ -157,7 +163,7 @@ void MainWindow::buildUi()
     m_pillConn = pill(m_header);
     m_pillRun = pill(m_header);
     m_dotTrack = new QLabel(m_header);
-    m_dotTrack->setFixedSize(10, 10);
+    m_dotTrack->setFixedSize(12, 12);
     m_pillTrack = pill(m_header);
     h->addWidget(m_model);
     h->addWidget(m_firmware);
@@ -265,8 +271,18 @@ void MainWindow::buildUi()
     m_help->setParent(m_root);
     m_help->hide();
 
-    // Tab order: the most used first.
-    QWidget::setTabOrder(m_tracking->toggle(), m_previewBtn);
+    // Tab order: the cards in reading order, then positions, the picture's
+    // own button, the header and the footer. A segmented control is one tab
+    // stop; the arrow keys move between its options.
+    QList<QWidget *> order = {m_tracking->toggle(), m_tracking->framing()->button(int(TrackMode::FullBody)),
+                              m_tracking->more()};
+    for (int i = 0; i < 4; ++i) order << m_aim->arrowButton(i);
+    order << m_aim->recentreButton() << m_zoom->minusButton() << m_zoom->slider() << m_zoom->plusButton()
+          << m_zoom->autoZoom() << m_zoom->fov()->button(int(Fov::Wide86));
+    for (int s = 1; s <= PresetStore::kSlots; ++s) order << m_presets->slotButton(s);
+    order << m_presets->saveModeButton() << m_preview->overlayButton() << m_previewBtn << m_mirrorBtn << m_power
+          << m_messageAction << m_helpBtn;
+    for (int i = 1; i < order.size(); ++i) QWidget::setTabOrder(order[i - 1], order[i]);
 }
 
 QWidget *MainWindow::buildHelp()
