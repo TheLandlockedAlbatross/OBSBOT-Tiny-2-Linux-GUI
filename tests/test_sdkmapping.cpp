@@ -8,6 +8,8 @@ using namespace obsbot;
 class TestSdkMapping : public QObject {
     Q_OBJECT
 private slots:
+    // Any Qt warning is a failure unless a test expects it.
+    void init() { QTest::failOnWarning(); }
     void tinyStatusMaps()
     {
         Device::CameraStatus st;
@@ -62,8 +64,31 @@ private slots:
         QCOMPARE(sdk::modelName(ObsbotProdTiny3Lite), QStringLiteral("OBSBOT Tiny 3 Lite"));
         QCOMPARE(sdk::modelName(ObsbotProdMeet), QStringLiteral("OBSBOT camera"));
         QVERIFY(sdk::isSupported(ObsbotProdTiny2));
-        QVERIFY(sdk::isSupported(ObsbotProdTiny2Lite));
+        QVERIFY(!sdk::isSupported(ObsbotProdTiny2Lite));  // different USB id; not driven
+        QVERIFY(!sdk::isSupported(ObsbotProdTinySE));
         QVERIFY(!sdk::isSupported(ObsbotProdMeet));
+    }
+    void selectionIsByIdentityNotListOrder()
+    {
+        using C = sdk::DeviceCandidate;
+        const std::vector<C> list = {
+            {QStringLiteral("MEET0000000001"), ObsbotProdMeet, true},
+            {QStringLiteral("TINY2000000009"), ObsbotProdTiny2, true},
+            {QStringLiteral("TINY2000000003"), ObsbotProdTiny2, true},
+            {QStringLiteral("TINY2000000001"), ObsbotProdTiny2, false},  // not ready yet
+        };
+        // Nothing in use: the ready Tiny 2 with the lowest serial, wherever it is listed.
+        QCOMPARE(sdk::selectDevice(list, {}), 2);
+        std::vector<C> reversed(list.rbegin(), list.rend());
+        QCOMPARE(reversed[size_t(sdk::selectDevice(reversed, {}))].serial, QStringLiteral("TINY2000000003"));
+        // The camera in use is kept while it is listed, even if another sorts first.
+        QCOMPARE(sdk::selectDevice(list, QStringLiteral("TINY2000000009")), 1);
+        // ...but never a camera of another kind, even under a remembered serial.
+        QCOMPARE(sdk::selectDevice(list, QStringLiteral("MEET0000000001")), 2);
+        // Gone: pick again.
+        QCOMPARE(sdk::selectDevice(list, QStringLiteral("GONE")), 2);
+        QCOMPARE(sdk::selectDevice({{QStringLiteral("X"), ObsbotProdTiny2Lite, true}}, {}), -1);
+        QCOMPARE(sdk::selectDevice({}, {}), -1);
     }
 };
 

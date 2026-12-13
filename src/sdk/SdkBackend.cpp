@@ -19,20 +19,21 @@ Result SdkBackend::check(int rc, const char *what)
     return Result::failure(rc, QString::fromLatin1(what));
 }
 
-void SdkBackend::start(std::function<void()> onDevicesChanged)
+void SdkBackend::start(DevicesChanged onDevicesChanged)
 {
     Devices &devs = Devices::get();  // starts the SDK's detection thread
     devs.setEnableMdnsScan(false);
+    // The caller's callback is itself safe to call after the caller is gone
+    // (it goes through a relay the caller clears), so the SDK may keep it.
     devs.setDevChangedCallback(
-        [cb = std::move(onDevicesChanged)](std::string, bool, void *) {
-            if (cb) cb();
+        [cb = std::move(onDevicesChanged)](std::string sn, bool added, void *) {
+            if (cb) cb(QString::fromStdString(sn), added);
         },
         nullptr);
 }
 
 void SdkBackend::stop()
 {
-    // Never leave the SDK holding a callback into a dead object.
     Devices::get().setDevChangedCallback([](std::string, bool, void *) {}, nullptr);
     m_dev.reset();
     m_sn.clear();
@@ -40,23 +41,28 @@ void SdkBackend::stop()
 
 std::optional<DeviceInfo> SdkBackend::findDevice()
 {
-    auto list = Devices::get().getDevList();
-    if (m_dev) {
-        for (auto &d : list)
-            if (d && d->devSn() == m_sn) return m_info;
+    const auto list = Devices::get().getDevList();
+    std::vector<std::shared_ptr<Device>> devs;
+    std::vector<sdk::DeviceCandidate> cands;
+    for (const auto &d : list) {
+        if (!d) continue;
+        devs.push_back(d);
+        cands.push_back({QString::fromStdString(d->devSn()), d->productType(), d->isInited()});
+    }
+    const int i = sdk::selectDevice(cands, QString::fromStdString(m_sn));
+    if (i < 0) {
         m_dev.reset();
         m_sn.clear();
+        return std::nullopt;
     }
-    for (auto &d : list) {
-        if (!d || !d->isInited() || !sdk::isSupported(d->productType())) continue;
-        m_dev = d;
-        m_sn = d->devSn();
-        m_info.model = sdk::modelName(d->productType());
-        m_info.firmware = QString::fromStdString(d->devVersion());
-        m_info.serial = QString::fromStdString(m_sn);
-        return m_info;
-    }
-    return std::nullopt;
+    if (m_dev && cands[size_t(i)].serial == QString::fromStdString(m_sn)) return m_info;
+    m_dev = devs[size_t(i)];
+    m_sn = m_dev->devSn();
+    m_info = {};
+    m_info.model = sdk::modelName(m_dev->productType());
+    m_info.firmware = QString::fromStdString(m_dev->devVersion());
+    m_info.serial = QString::fromStdString(m_sn);
+    return m_info;
 }
 
 Result SdkBackend::readStatus(CameraState &state)

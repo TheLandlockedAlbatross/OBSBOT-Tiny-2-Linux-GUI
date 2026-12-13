@@ -78,7 +78,22 @@ QString modelName(ObsbotProductType type)
 
 bool isSupported(ObsbotProductType type)
 {
-    return type == ObsbotProdTiny2 || type == ObsbotProdTiny2Lite || type == ObsbotProdTinySE;
+    return type == ObsbotProdTiny2;
+}
+
+int selectDevice(const std::vector<DeviceCandidate> &list, const QString &currentSerial)
+{
+    if (!currentSerial.isEmpty()) {
+        for (size_t i = 0; i < list.size(); ++i)
+            if (list[i].serial == currentSerial && isSupported(list[i].type)) return int(i);
+    }
+    int best = -1;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const DeviceCandidate &c = list[i];
+        if (!c.inited || !isSupported(c.type) || c.serial.isEmpty()) continue;
+        if (best < 0 || c.serial < list[size_t(best)].serial) best = int(i);
+    }
+    return best;
 }
 
 }  // namespace obsbot::sdk

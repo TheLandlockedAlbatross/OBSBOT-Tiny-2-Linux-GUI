@@ -16,7 +16,7 @@ public:
     SdkBackend();
     ~SdkBackend() override;
 
-    void start(std::function<void()> onDevicesChanged) override;
+    void start(DevicesChanged onDevicesChanged) override;
     void stop() override;
     std::optional<DeviceInfo> findDevice() override;
     Result readStatus(CameraState &state) override;
