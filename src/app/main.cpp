@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QLockFile>
+#include <QMessageBox>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -61,6 +62,10 @@ int main(int argc, char **argv)
         lock = app::acquireInstanceLock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
         if (!lock) {
             std::fprintf(stderr, "obsbot-client: already running\n");
+            // Started from a launcher there is no terminal to read that line.
+            if (opt.screenshot.isEmpty())
+                QMessageBox::information(nullptr, QStringLiteral("OBSBOT"),
+                                         QStringLiteral("OBSBOT is already open. Look for its window."));
             return 1;
         }
     }
