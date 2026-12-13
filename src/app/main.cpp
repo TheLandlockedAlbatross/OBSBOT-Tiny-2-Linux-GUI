@@ -1,5 +1,6 @@
 // obsbot-client: control an OBSBOT Tiny 2 from the desktop.
 
+#include "AppSupport.h"
 #include "CameraClient.h"
 #include "FakeBackend.h"
 #include "FakePreviewSource.h"
@@ -12,9 +13,7 @@
 #endif
 
 #include <QApplication>
-#include <QCommandLineParser>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QLockFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -40,79 +39,41 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/obsbot-client.svg")));
     QApplication::setDesktopFileName(QStringLiteral("obsbot-client"));
 
-    QCommandLineParser cli;
-    cli.setApplicationDescription(QStringLiteral("Control an OBSBOT Tiny 2 webcam."));
-    cli.addHelpOption();
-    cli.addVersionOption();
-    QCommandLineOption fakeOpt(QStringLiteral("fake-camera"), QStringLiteral("Use a simulated camera."));
-    QCommandLineOption fakeStateOpt(QStringLiteral("fake-state"),
-        QStringLiteral("Simulated situation: connected, manual, disconnected, searching, asleep, busy, error."),
-        QStringLiteral("state"), QStringLiteral("connected"));
-    QCommandLineOption latencyOpt(QStringLiteral("fake-latency"), QStringLiteral("Simulated delay of every camera call (ms)."),
-                                  QStringLiteral("ms"), QStringLiteral("40"));
-    QCommandLineOption shotOpt(QStringLiteral("screenshot"), QStringLiteral("Render the window to a PNG and exit."),
-                               QStringLiteral("path"));
-    QCommandLineOption sizeOpt(QStringLiteral("size"), QStringLiteral("Window size, e.g. 1280x780."), QStringLiteral("WxH"));
-    QCommandLineOption delayOpt(QStringLiteral("delay"), QStringLiteral("Wait this long before the screenshot (ms)."),
-                                QStringLiteral("ms"));
-    QCommandLineOption noPreviewOpt(QStringLiteral("no-preview"), QStringLiteral("Start with the preview off."));
-    QCommandLineOption quitOpt(QStringLiteral("quit-after"), QStringLiteral("Quit after this long (ms)."), QStringLiteral("ms"));
-    QCommandLineOption stallOpt(QStringLiteral("watch-stalls"),
-                                QStringLiteral("Report UI-thread stalls longer than 60 ms on stderr."));
-    QCommandLineOption settingsOpt(QStringLiteral("settings"), QStringLiteral("Settings file to use."), QStringLiteral("path"));
-    cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt, stallOpt});
-    cli.process(app);
-
-    const bool fake = cli.isSet(fakeOpt);
+    QString text;
+    bool isError = false;
+    const auto parsed = app::parseArguments(QApplication::arguments(), &text, &isError);
+    if (!parsed) {
+        std::fprintf(isError ? stderr : stdout, "%s\n", qPrintable(text));
+        return isError ? 2 : 0;
+    }
+    const app::Options opt = *parsed;
 #ifndef OBSBOT_HAVE_SDK
-    if (!fake) {
+    if (!opt.fake) {
         std::fprintf(stderr, "obsbot-client: built without the OBSBOT SDK; only --fake-camera is available\n");
         return 2;
     }
 #endif
-    const QString fakeState = cli.value(fakeStateOpt);
-    const bool screenshot = cli.isSet(shotOpt);
 
     // One instance per desktop session for the real camera: two would fight
     // over the video stream and the camera.
     std::unique_ptr<QLockFile> lock;
-    if (!fake) {
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-        lock = std::make_unique<QLockFile>(QDir(dir.isEmpty() ? QDir::tempPath() : dir).filePath(QStringLiteral("obsbot-client.lock")));
-        if (!lock->tryLock(200)) {
-            std::fprintf(stderr, "obsbot-client: already running (lock %s)\n", qPrintable(lock->fileName()));
+    if (!opt.fake) {
+        lock = app::acquireInstanceLock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+        if (!lock) {
+            std::fprintf(stderr, "obsbot-client: already running\n");
             return 1;
         }
     }
 
-    std::unique_ptr<QSettings> settings;
-    if (cli.isSet(settingsOpt))
-        settings = std::make_unique<QSettings>(cli.value(settingsOpt), QSettings::IniFormat);
-    else if (fake)
-        settings = std::make_unique<QSettings>(QDir::temp().filePath(QStringLiteral("obsbot-client-fake.ini")),
-                                               QSettings::IniFormat);
-    else
-        settings = std::make_unique<QSettings>();
-    if (cli.isSet(noPreviewOpt)) settings->setValue(QStringLiteral("preview/on"), false);
-    else if (screenshot) settings->setValue(QStringLiteral("preview/on"), true);
-    if (screenshot) settings->remove(QStringLiteral("window/geometry"));
-
+    auto settings = app::openSettings(opt, QSettings().fileName(), QDir::tempPath());
     theme::apply(app);
 
     // ---- camera backend ----
     FakeBackend *fakeBackend = nullptr;
     std::unique_ptr<ICameraBackend> backend;
-    if (fake) {
-        FakeBackend::Options o;
-        o.latencyMs = cli.value(latencyOpt).toInt();
-        o.modeSwitchMs = 900;
-        if (fakeState == QLatin1String("disconnected")) o.plugged = false;
-        if (fakeState == QLatin1String("searching")) o.detectDelayMs = 600000;
-        auto fb = std::make_unique<FakeBackend>(o);
-        CameraState truth = fb->truth();
-        if (fakeState == QLatin1String("asleep")) truth.run = RunState::Asleep;
-        if (fakeState == QLatin1String("manual")) truth.mode = TrackMode::Off;
-        fb->setTruth(truth);
+    if (opt.fake) {
+        auto fb = std::make_unique<FakeBackend>(app::fakeOptions(opt.fakeState, opt.fakeLatencyMs));
+        fb->setTruth(app::fakeTruth(opt.fakeState, fb->truth()));
         fakeBackend = fb.get();
         backend = std::move(fb);
     } else {
@@ -122,27 +83,26 @@ int main(int argc, char **argv)
     }
 
     CameraClient client(std::move(backend));
-    if (fake && fakeState == QLatin1String("disconnected")) client.setSearchWindowMs(0);
+    if (opt.fake && opt.fakeState == QLatin1String("disconnected")) client.setSearchWindowMs(0);
 
     // ---- preview ----
     std::unique_ptr<PreviewSource> preview;
-    if (fake) {
+    if (opt.fake) {
         auto fp = std::make_unique<FakePreviewSource>([&client]() { return client.state(); });
-        if (fakeState == QLatin1String("busy")) fp->setBusy(true);
+        if (opt.fakeState == QLatin1String("busy")) fp->setBusy(true);
         preview = std::move(fp);
     } else {
         preview = std::make_unique<CameraPreviewSource>();
     }
 
     MainWindow window(&client, preview.get(), settings.get());
-    if (cli.isSet(sizeOpt)) {
-        const QStringList wh = cli.value(sizeOpt).split(QLatin1Char('x'));
-        if (wh.size() == 2) window.resize(wh[0].toInt(), wh[1].toInt());
-    }
+    if (opt.noPreview) app::startWithoutPreview(window, *settings);
+    if (opt.size.isValid()) window.resize(opt.size);
+    new PreviewWindowWatcher(preview.get(), &window);  // owned by the window
     window.show();   // the window is up before the camera is found
     client.start();
 
-    if (fake && fakeState == QLatin1String("error")) {
+    if (opt.fake && opt.fakeState == QLatin1String("error")) {
         QObject::connect(&client, &CameraClient::connectionChanged, &client, [&client, fakeBackend](bool on) {
             if (!on) return;
             fakeBackend->failNextCalls(1, -3);
@@ -159,46 +119,33 @@ int main(int argc, char **argv)
     signalPoll.start(200);
 
     int shotResult = 0;
-    if (screenshot) {
-        const int delay = cli.isSet(delayOpt) ? cli.value(delayOpt).toInt() : (fake ? 700 : 7000);
+    if (!opt.screenshot.isEmpty()) {
+        const int delay = opt.screenshotDelayMs >= 0 ? opt.screenshotDelayMs : (opt.fake ? 700 : 7000);
         QTimer::singleShot(delay, &window, [&]() {
-            const QString path = cli.value(shotOpt);
-            if (!window.grab().save(path)) {
-                std::fprintf(stderr, "obsbot-client: could not write %s\n", qPrintable(path));
+            if (!window.grab().save(opt.screenshot)) {
+                std::fprintf(stderr, "obsbot-client: could not write %s\n", qPrintable(opt.screenshot));
                 shotResult = 1;
             } else {
-                std::fprintf(stderr, "obsbot-client: wrote %s (%dx%d)\n", qPrintable(path), window.width(), window.height());
+                std::fprintf(stderr, "obsbot-client: wrote %s (%dx%d)\n", qPrintable(opt.screenshot), window.width(),
+                             window.height());
             }
             window.close();
         });
     }
-    if (cli.isSet(quitOpt)) QTimer::singleShot(cli.value(quitOpt).toInt(), &window, &QWidget::close);
+    if (opt.quitAfterMs >= 0) QTimer::singleShot(opt.quitAfterMs, &window, &QWidget::close);
 
-    // Responsiveness check: a 10 ms timer on the UI thread; any gap well beyond
-    // that means the UI thread was busy.
-    QTimer stallTimer;
-    QElapsedTimer stallClock;
-    qint64 stallLast = 0, stallWorst = 0;
-    int stallCount = 0;
-    if (cli.isSet(stallOpt)) {
-        stallClock.start();
-        QObject::connect(&stallTimer, &QTimer::timeout, &app, [&]() {
-            const qint64 now = stallClock.elapsed();
-            const qint64 gap = now - stallLast;
-            stallLast = now;
-            if (gap > 60) {
-                ++stallCount;
-                std::fprintf(stderr, "obsbot-client: UI thread stalled %lld ms at %lld ms\n", (long long)gap, (long long)now);
-            }
-            stallWorst = std::max(stallWorst, gap);
+    app::StallWatcher stalls;
+    if (opt.watchStalls) {
+        QObject::connect(&stalls, &app::StallWatcher::stalled, [](qint64 gap, qint64 at) {
+            std::fprintf(stderr, "obsbot-client: UI thread stalled %lld ms at %lld ms\n", (long long)gap, (long long)at);
         });
-        stallTimer.start(10);
+        stalls.start();
     }
 
     int rc = app.exec();
-    if (cli.isSet(stallOpt))
-        std::fprintf(stderr, "obsbot-client: worst UI-thread gap %lld ms, %d stalls over 60 ms\n", (long long)stallWorst,
-                     stallCount);
+    if (opt.watchStalls)
+        std::fprintf(stderr, "obsbot-client: worst UI-thread gap %lld ms, %d stalls over 60 ms\n",
+                     (long long)stalls.worstGapMs(), stalls.stallCount());
     if (shotResult) rc = shotResult;
 
     // Orderly shutdown: release the video, stop the worker, save settings.
@@ -208,7 +155,7 @@ int main(int argc, char **argv)
     if (lock) lock->unlock();
     std::fflush(stdout);
     std::fflush(stderr);
-    if (!fake || !stopped) {
+    if (!opt.fake || !stopped) {
         // The SDK's background threads can hang static destruction; everything
         // worth keeping is saved, so leave without running it.
         _exit(rc);

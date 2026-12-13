@@ -18,7 +18,7 @@ endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Multimedia)
 
 if(OBSBOT_COVERAGE)
-    include(cmake/Coverage.cmake)
+    include(${PROJECT_SOURCE_DIR}/cmake/Coverage.cmake)
 endif()
 
 # ---- Core: camera model, worker, client. No SDK, no widgets. ---------------
@@ -31,6 +31,8 @@ add_library(obsbot_core STATIC
     src/core/CameraController.h src/core/CameraController.cpp
     src/core/CameraClient.h src/core/CameraClient.cpp
     src/core/PresetStore.h src/core/PresetStore.cpp
+    src/core/DeviceEventRelay.h
+    src/core/UsbIdentity.h src/core/UsbIdentity.cpp
 )
 target_include_directories(obsbot_core PUBLIC src/core)
 target_link_libraries(obsbot_core PUBLIC Qt6::Core)
@@ -57,7 +59,7 @@ endif()
 
 # ---- SDK backend -------------------------------------------------------------
 if(OBSBOT_WITH_SDK)
-    set(OBSBOT_SDK_DIR "${CMAKE_SOURCE_DIR}/../obsbot-linux/sdk" CACHE PATH
+    set(OBSBOT_SDK_DIR "${PROJECT_SOURCE_DIR}/../obsbot-linux/sdk" CACHE PATH
         "OBSBOT SDK folder (contains include/ and linux/<arch>-release/)")
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
         set(OBSBOT_SDK_LIBDIR "${OBSBOT_SDK_DIR}/linux/arm64-release")
@@ -80,24 +82,38 @@ if(OBSBOT_WITH_SDK)
     target_compile_definitions(obsbot_sdk PUBLIC OBSBOT_HAVE_SDK=1)
     if(OBSBOT_COVERAGE)
         obsbot_enable_coverage(obsbot_sdkmap)
+        obsbot_enable_coverage(obsbot_sdk)
     endif()
 endif()
 
 # ---- Application ----------------------------------------------------------
+# Everything main() does that can be tested lives in obsbot_app.
+add_library(obsbot_app STATIC src/app/AppSupport.h src/app/AppSupport.cpp)
+target_include_directories(obsbot_app PUBLIC src/app)
+target_link_libraries(obsbot_app PUBLIC obsbot_ui)
+if(OBSBOT_COVERAGE)
+    obsbot_enable_coverage(obsbot_app)
+endif()
+
 add_executable(obsbot-client src/app/main.cpp)
-target_link_libraries(obsbot-client PRIVATE obsbot_ui)
+target_link_libraries(obsbot-client PRIVATE obsbot_app)
 target_compile_definitions(obsbot-client PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+include(GNUInstallDirs)
 if(OBSBOT_WITH_SDK)
     target_link_libraries(obsbot-client PRIVATE obsbot_sdk)
+    # Built: run against the SDK in place. Installed: libdev is installed next
+    # to the app's lib directory, so the install does not depend on this tree.
     set_target_properties(obsbot-client PROPERTIES
-        BUILD_RPATH "${OBSBOT_SDK_LIBDIR}" INSTALL_RPATH "${OBSBOT_SDK_LIBDIR}")
+        BUILD_RPATH "${OBSBOT_SDK_LIBDIR}" INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/obsbot-client")
+    file(GLOB OBSBOT_SDK_SHARED "${OBSBOT_SDK_LIBDIR}/libdev.so*")
+    install(FILES ${OBSBOT_SDK_SHARED} DESTINATION ${CMAKE_INSTALL_LIBDIR}/obsbot-client)
 endif()
 if(OBSBOT_COVERAGE)
     obsbot_enable_coverage(obsbot-client)
 endif()
 
-install(TARGETS obsbot-client DESTINATION bin)
-install(FILES resources/obsbot-client.desktop DESTINATION share/applications)
+install(TARGETS obsbot-client DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES resources/obsbot-client.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 
 # ---- Tests -------------------------------------------------------------------
 if(OBSBOT_BUILD_TESTS)

@@ -19,8 +19,8 @@ if(Python3_FOUND AND GCOV_EXECUTABLE)
     add_custom_target(coverage
         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen
                 ${CMAKE_CTEST_COMMAND} --output-on-failure
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/coverage.py
-                --build ${CMAKE_BINARY_DIR} --source ${CMAKE_SOURCE_DIR}
+        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/coverage.py
+                --build ${CMAKE_BINARY_DIR} --source ${PROJECT_SOURCE_DIR}
                 --gcov ${GCOV_EXECUTABLE}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         COMMENT "Running tests and summarising coverage"
@@ -31,7 +31,7 @@ endif()
 
 if(GCOVR_EXECUTABLE)
     add_custom_target(coverage-html
-        COMMAND ${GCOVR_EXECUTABLE} -r ${CMAKE_SOURCE_DIR} --filter ${CMAKE_SOURCE_DIR}/src
+        COMMAND ${GCOVR_EXECUTABLE} -r ${PROJECT_SOURCE_DIR} --filter ${PROJECT_SOURCE_DIR}/src
                 --html-details ${CMAKE_BINARY_DIR}/coverage/index.html ${CMAKE_BINARY_DIR}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         COMMENT "gcovr HTML report in ${CMAKE_BINARY_DIR}/coverage/")
