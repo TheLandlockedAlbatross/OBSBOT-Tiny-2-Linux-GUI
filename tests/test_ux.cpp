@@ -99,6 +99,20 @@ bool hasSolidRed(const QImage &img)
 }
 }  // namespace
 
+// A preview whose video device is missing while the camera itself answers.
+class NoDeviceSource : public PreviewSource {
+public:
+    using PreviewSource::PreviewSource;
+    int opens = 0;
+
+protected:
+    void run(bool on) override
+    {
+        if (on) ++opens;
+        setStatus(on ? Status::NoCamera : Status::Off);
+    }
+};
+
 class TestUx : public QObject {
     Q_OBJECT
 
@@ -598,6 +612,32 @@ private slots:
         QTRY_COMPARE(r.win->previewWidget()->overlayTitle(), QStringLiteral("Camera not connected"));
         QVERIFY(r.win->previewWidget()->overlayDetail().contains(QStringLiteral("Already plugged in")));
         QVERIFY(r.win->windowTitle().contains(QStringLiteral("Not connected")));
+    }
+
+    // Finding 22: "the camera's video device was not found" gave no next step.
+    void noVideoDeviceGivesTheNextStep()
+    {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
+        auto b = std::make_unique<FakeBackend>(FakeBackend::Options{});
+        CameraClient client(std::move(b));
+        NoDeviceSource src;
+        {
+            MainWindow win(&client, &src, &settings);
+            win.resize(1280, 840);
+            win.show();
+            client.start();
+            QTRY_VERIFY(client.isConnected());
+            QTRY_COMPARE(win.previewWidget()->overlayTitle(), QStringLiteral("No picture"));
+            QVERIFY(win.previewWidget()->overlayDetail().contains(QStringLiteral("try another USB port")));
+            QPushButton *b2 = win.previewWidget()->overlayButton();
+            QVERIFY(b2->isVisible());
+            QCOMPARE(b2->text(), QStringLiteral("Try again"));
+            const int opens = src.opens;
+            b2->click();
+            QVERIFY(src.opens > opens);
+        }
+        client.shutdown(8000);
     }
 
     // Findings 5 and 17: cards clipped near the layout switch, a gap in one
