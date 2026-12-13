@@ -36,8 +36,20 @@ Only one instance runs against the real camera at a time (lock in `$XDG_RUNTIME_
 | + / − | zoom | 0 | zoom 1× |
 | A | auto-zoom on/off | V | next field of view |
 | 1–4 | go to position | Ctrl+1–4 | save position |
-| S | sleep / wake | P | preview on/off |
+| Shift+S | sleep / wake | S | wake |
+| Ctrl+Z | undo the last save | P | preview on/off |
 | M | mirror preview | ?, F1 | shortcut sheet (Esc closes) |
+
+Tab moves between controls (white ring); inside a group of options the arrow
+keys move between them. The aim pad moves the camera only when dragged
+(Shift for fine steps); a double-click recentres.
+
+## Colours
+
+Red means the camera: solid red = tracking now (confirmed by the camera), a
+red dashed outline = asked for and not confirmed yet, red text = something went
+wrong. A selected option is a light grey fill, keyboard focus a white ring, and
+the one thing to do in an overlay (Wake, Try again, Show preview) a white button.
 
 ## Behaviour worth knowing
 
