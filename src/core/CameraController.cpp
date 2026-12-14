@@ -2,8 +2,8 @@
 
 #include "DeviceEventRelay.h"
 
-#include <QDateTime>
 #include <QTimer>
+#include <chrono>
 
 namespace obsbot {
 
@@ -74,6 +74,9 @@ void CameraController::publish(const CameraState &s)
 void CameraController::lose(bool unresponsive, const DeviceInfo &info)
 {
     m_failures = 0;
+    // A camera given up on while it turns would turn on: nothing renews or
+    // stops it after this. Tell it to stop (best effort; it may be gone).
+    if (m_speedActive) m_backend->gimbalStop();
     m_speedActive = false;
     if (m_deadman) m_deadman->stop();
     if (m_guard) m_guard->stop();
@@ -231,10 +234,18 @@ Result CameraController::runSpeed(const Command &cmd)
         return was ? r : Result::success();
     }
     // Never tilt down past the limit by hand (further down is the camera's
-    // sleep gesture).
-    if (pitch > 0 && m_state.gimbalKnown && m_state.pitch >= kPitchMax) pitch = 0.0;
+    // sleep gesture): check a fresh reading, with the same margin as the
+    // guard, and never tilt down blind.
+    bool atLimit = false, blind = false;
+    if (pitch > 0) {
+        double y = 0, p = 0;
+        if (!m_backend->readGimbal(y, p).ok) blind = true;
+        else if (p + pitch * m_timing.speedGuardMs / 1000.0 >= kPitchMax) atLimit = true;
+        if (blind || atLimit) pitch = 0.0;
+    }
     if (yaw == 0.0 && pitch == 0.0) {
-        emit gimbalSpeedStopped(true);
+        if (m_speedActive) stopSpeed(false, false);
+        emit gimbalSpeedStopped(atLimit);
         return Result::success();
     }
     Result r = m_backend->gimbalSpeed(yaw, pitch);
@@ -265,7 +276,11 @@ void CameraController::speedGuard()
         return;
     }
     double yaw = 0, pitch = 0;
-    if (!m_backend->readGimbal(yaw, pitch).ok) return;
+    if (!m_backend->readGimbal(yaw, pitch).ok) {
+        // Cannot see the tilt: do not go on tilting down blind.
+        stopSpeed(true, false);
+        return;
+    }
     // Stop a little early: the gimbal moves on while the stop travels.
     const double margin = m_speedPitch * m_timing.speedGuardMs / 1000.0;
     if (pitch + margin >= kPitchMax) stopSpeed(true, true);
@@ -331,7 +346,9 @@ void CameraController::execute(const Command &cmd)
         // the client keeps the request pending, and coalesces newer ones).
         const qint64 gap = qint64(controlMinIntervalMs(cmd.control) * m_timing.settingIntervalScale);
         qint64 &last = m_lastWrite[size_t(cmd.control)];
-        const qint64 t = QDateTime::currentMSecsSinceEpoch();
+        const qint64 t = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
         if (gap > 0 && last > 0 && t - last < gap) {
             QTimer::singleShot(int(gap - (t - last)), this, [this, cmd]() { execute(cmd); });
             return;

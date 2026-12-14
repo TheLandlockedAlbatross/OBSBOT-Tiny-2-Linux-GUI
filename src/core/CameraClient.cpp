@@ -309,10 +309,11 @@ QString CameraClient::refusedText(Field f, const CameraState &desired)
 void CameraClient::onGimbalSpeedStopped(bool atLimit)
 {
     heard();
-    if (atLimit) {
-        m_speedTimer.stop();
+    // Whatever stopped it, the move is over: renewing would restart it
+    // without anyone asking. Holding again starts a new one.
+    m_speedTimer.stop();
+    if (atLimit)
         emit message(QStringLiteral("The camera stops tilting down here: further down is its sleep gesture."), false);
-    }
     emit gimbalSpeedStopped(atLimit);
 }
 
@@ -339,6 +340,11 @@ void CameraClient::onCommandFinished(const Command &cmd, bool ok, const QString 
         if (cmd.kind == Command::GimbalSpeed) m_speedTimer.stop();
         if (tell) emit message(error, true);
     } else {
+        // The time a setting has to show its new value starts when it was
+        // written, not when it was asked for (the HDR interval, a busy
+        // worker or a slow camera may have held the write back).
+        for (auto &h : m_controlHolds)
+            if (h.active && h.id == cmd.id) h.until = std::max(h.until, now() + m_holdMs);
         Hold &mh = m_holds[FieldMode];
         if (mh.active && mh.id == cmd.id) {
             mh.finished = true;

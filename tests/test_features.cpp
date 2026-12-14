@@ -465,6 +465,70 @@ private slots:
         QTRY_COMPARE(r.fake->pitchSpeed(), 0.0);
     }
 
+    // The tilt guard cannot see the tilt: a downward move must not go on blind
+    // (renewals would keep it going past the sleep gesture).
+    void tiltingDownStopsWhenTheTiltCannotBeRead()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.pitch = 20;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy stopped(r.client.get(), &CameraClient::gimbalSpeedStopped);
+        r.client->setSpeedRenewMs(50);
+        r.client->setGimbalSpeed(0, 10);
+        QTRY_COMPARE(r.fake->pitchSpeed(), 10.0);
+        r.fake->failReads(true);
+        QTRY_COMPARE_WITH_TIMEOUT(r.fake->pitchSpeed(), 0.0, 1000);
+        QVERIFY(!stopped.isEmpty());
+        QVERIFY(!r.client->isGimbalMoving());
+        r.fake->failReads(false);
+        // Sideways and upward moves do not depend on the tilt reading.
+        r.client->setGimbalSpeed(10, -5);
+        QTRY_COMPARE(r.fake->yawSpeed(), 10.0);
+        r.client->stopGimbal();
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
+    }
+
+    // A downward move that starts close to the limit does not start at all:
+    // the guard's margin applies from the first moment, on a fresh reading.
+    void tiltingDownNearTheLimitDoesNotStart()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.pitch = kPitchMax - 0.5;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy stopped(r.client.get(), &CameraClient::gimbalSpeedStopped);
+        r.fake->clearCalls();
+        r.client->setGimbalSpeed(0, 45);  // 45 deg/s: one guard period is 0.9 deg
+        QTRY_COMPARE(stopped.size(), 1);
+        QCOMPARE(stopped.first().at(0).toBool(), true);
+        for (const QString &c : r.fake->calls()) QVERIFY2(!c.startsWith(QLatin1String("gimbalSpeed")), qPrintable(c));
+        QVERIFY(r.fake->truth().pitch <= kPitchMax);
+    }
+
+    // The camera stops answering while it turns: the worker gives up on it,
+    // but first tells it to stop (nobody renews or stops it afterwards).
+    void speedMoveIsStoppedWhenTheCameraIsGivenUp()
+    {
+        CameraController::Timing tm = Rig::timing();
+        tm.failuresBeforeLost = 2;
+        tm.speedDeadmanMs = 100000;  // only losing the camera can stop it here
+        Rig r({}, 1500, tm);
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        r.fake->setTruth(t);
+        r.startConnected();
+        r.client->setGimbalSpeed(20, 0);
+        QTRY_COMPARE(r.fake->yawSpeed(), 20.0);
+        r.fake->failReads(true);
+        QTRY_VERIFY(!r.client->isConnected());
+        QTRY_COMPARE_WITH_TIMEOUT(r.fake->yawSpeed(), 0.0, 1000);
+    }
+
     void speedWhileTrackingTurnsTrackingOffFirst()
     {
         Rig r;
@@ -700,6 +764,32 @@ private slots:
         c.setBootPositionHere();
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Unsupported);
+    }
+
+    // A change held back by the HDR interval waits longer than the time a
+    // setting gets to be confirmed. The wait must not count against it: the
+    // camera then gets the full time after the write to report the value.
+    void heldBackChangeIsNotCalledRefused()
+    {
+        CameraController::Timing t = Rig::timing();
+        t.settingIntervalScale = 600.0 / controlMinIntervalMs(Control::Hdr);
+        FakeBackend::Options o;
+        o.controlReadbackLagMs = 150;
+        Rig r(o, 300, t);
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        QSignalSpy confirmed(r.client.get(), &CameraClient::controlConfirmed);
+        r.client->setControl(Control::Hdr, 1);
+        QTRY_COMPARE(confirmed.size(), 1);
+        r.client->setControl(Control::Hdr, 0);  // waits ~600 ms, twice the 300 ms hold
+        QTRY_COMPARE_WITH_TIMEOUT(confirmed.size(), 2, 3000);
+        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().at(2).toString()));
+        QCOMPARE(r.client->controlValue(Control::Hdr), std::optional<int>(0));
+        // A real refusal is still reported, a hold time after the write.
+        r.fake->ignoreControl(Control::Brightness);
+        r.client->setControl(Control::Brightness, 10);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
     }
 
     void hdrSwitchesAreSpacedOut()

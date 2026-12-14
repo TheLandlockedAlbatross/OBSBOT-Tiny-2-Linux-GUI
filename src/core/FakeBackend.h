@@ -22,6 +22,9 @@ public:
         // Like the Tiny 2: a field of view is a crop the camera reports as
         // zoom (65° reads 1.45x), and a zoom request makes it report no FOV.
         bool fovIsCrop = true;
+        // After a setting is written, reads still report the old value this
+        // long (a camera that applies or reports a change late).
+        int controlReadbackLagMs = 0;
     };
 
     FakeBackend();
@@ -86,6 +89,7 @@ private:
     void notify(const QString &serial, bool added);
     bool visibleLocked() const;
     Result setterPrologue(const QString &call, bool needsAwake);
+    std::optional<int> reportedLocked(int control) const;
 
     mutable QMutex m_mutex;
     Options m_opts;
@@ -100,6 +104,8 @@ private:
     QStringList m_calls;
     ControlCapsArray m_caps;
     ControlSet m_ignored;
+    ControlValues m_lagValue{};                   // reported until m_lagUntil
+    std::array<qint64, kControlCount> m_lagUntil{};
     QStringList m_ignoredCalls;
     double m_yawSpeed = 0.0, m_pitchSpeed = 0.0;
     qint64 m_speedSince = 0;

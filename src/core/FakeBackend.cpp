@@ -224,7 +224,7 @@ Result FakeBackend::readStatus(CameraState &state)
     // Like the SDK: these settings come with the status block.
     const ControlSet fromStatus = controlsFrom(ControlSource::SdkStatus);
     for (int i = 0; i < kControlCount; ++i)
-        if (fromStatus.test(size_t(i)) && m_caps[size_t(i)].readable) state.controls[size_t(i)] = m_truth.controls[size_t(i)];
+        if (fromStatus.test(size_t(i)) && m_caps[size_t(i)].readable) state.controls[size_t(i)] = reportedLocked(i);
     return Result::success();
 }
 
@@ -353,8 +353,14 @@ Result FakeBackend::readControls(const ControlSet &which, CameraState &state)
     if (m_failReads) return Result::failure(-3, QStringLiteral("read timeout"));
     for (int i = 0; i < kControlCount; ++i)
         if (which.test(size_t(i)) && m_caps[size_t(i)].supported && m_caps[size_t(i)].readable)
-            state.controls[size_t(i)] = m_truth.controls[size_t(i)];
+            state.controls[size_t(i)] = reportedLocked(i);
     return Result::success();
+}
+
+std::optional<int> FakeBackend::reportedLocked(int i) const
+{
+    if (m_lagUntil[size_t(i)] > m_clock.elapsed()) return m_lagValue[size_t(i)];
+    return m_truth.controls[size_t(i)];
 }
 
 Result FakeBackend::setControl(Control c, int value)
@@ -365,6 +371,10 @@ Result FakeBackend::setControl(Control c, int value)
     if (!r.ok) return r;
     const ControlCaps &k = m_caps[size_t(c)];
     if (!k.supported || !k.writable) return Result::unsupported();
+    if (m_opts.controlReadbackLagMs > 0) {
+        m_lagValue[size_t(c)] = reportedLocked(int(c));
+        m_lagUntil[size_t(c)] = m_clock.elapsed() + m_opts.controlReadbackLagMs;
+    }
     if (!m_ignored.test(size_t(c))) m_truth.controls[size_t(c)] = value;
     return r;
 }
