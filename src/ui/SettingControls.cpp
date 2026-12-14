@@ -360,7 +360,9 @@ bool ControlRow::eventFilter(QObject *obj, QEvent *e)
 void ControlRow::request(int value)
 {
     m_error.reset();
+    const std::optional<int> before = m_client->deviceControlValue(m_control);
     m_client->setControl(m_control, value);
+    if (m_client->isPending(m_control)) emit requested(m_control, before, *m_client->controlValue(m_control));
     refresh();
 }
 

@@ -460,6 +460,17 @@ Card *SettingsPanel::addSection(QWidget *page, Page p, const Section &s)
         auto *row = new ControlRow(m_client, c, card);
         card->body()->addWidget(row);
         m_rows.insert(int(c), row);
+        if (s.stored) {
+            // Kept by the camera: a change can be put back, like a preset.
+            connect(row, &ControlRow::requested, this, [this](Control k, std::optional<int> before, int value) {
+                const QString text = QStringLiteral("%1: %2, in the camera.")
+                                         .arg(controlSpec(k).label, formatControlValue(k, value));
+                CameraClient *c = m_client;
+                emit undoable(text, before && *before != value
+                                        ? std::function<void()>([c, k, b = *before]() { c->setControl(k, b); })
+                                        : std::function<void()>());
+            });
+        }
         m_sectionOf.insert(int(c), card);
         m_pageOf.insert(int(c), p);
         m_order[p] << row->focusOrder();

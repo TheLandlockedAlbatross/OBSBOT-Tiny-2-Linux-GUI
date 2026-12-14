@@ -756,6 +756,41 @@ private slots:
         QVERIFY(sawSerial);
     }
 
+    // A change to a setting the camera stores can be undone, like a preset.
+    void storedSettingChangesAreUndoable()
+    {
+        Rig r;
+        r.connected();
+        const std::optional<int> sleep0 = r.truth(Control::AutoSleep);
+        const std::optional<int> hiTiny0 = r.truth(Control::VoiceHiTiny);
+        QVERIFY(sleep0 && hiTiny0);
+        // A switch in a stored section: Undo puts the camera's old value back.
+        ControlRow *voice = r.open(Control::VoiceHiTiny);
+        voice->toggle()->click();
+        QTRY_COMPARE(r.truth(Control::VoiceHiTiny), std::optional<int>(1 - *hiTiny0));
+        QVERIFY(r.win->messageAction()->isVisible());
+        QCOMPARE(r.win->messageAction()->text(), QStringLiteral("Undo"));
+        QVERIFY(r.win->messageLabel()->text().contains(QStringLiteral("in the camera")));
+        r.win->messageAction()->click();
+        QTRY_COMPARE(r.truth(Control::VoiceHiTiny), hiTiny0);
+        // A list (sleep timer) and Ctrl+Z.
+        QTRY_VERIFY(!r.client->isPending(Control::VoiceHiTiny));
+        ControlRow *sleep = r.open(Control::AutoSleep);
+        const int other = sleep->combo()->findData(600);
+        QVERIFY(other >= 0);
+        sleep->combo()->setCurrentIndex(other);
+        emit sleep->combo()->activated(other);
+        QTRY_COMPARE(r.truth(Control::AutoSleep), std::optional<int>(600));
+        QTRY_VERIFY(!r.client->isPending(Control::AutoSleep));
+        QVERIFY(r.win->undoLast());
+        QTRY_COMPARE(r.truth(Control::AutoSleep), sleep0);
+        // Settings that are not stored need no Undo (the row has Reset).
+        QTRY_VERIFY(!r.client->isPending(Control::AutoSleep));
+        r.open(Control::Brightness)->slider()->setValue(80);
+        QTRY_COMPARE(r.truth(Control::Brightness), std::optional<int>(80));
+        QVERIFY(!r.win->undoLast());
+    }
+
     // ---- layout -------------------------------------------------------------------------
 
     void settingsKeepThePictureInViewAndNothingClips_data()

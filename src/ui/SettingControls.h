@@ -99,6 +99,11 @@ public:
     // The default the reset button goes back to.
     int defaultValue() const;
 
+signals:
+    // The user asked for `value` and it is on its way; `before` is what the
+    // camera reported until then.
+    void requested(obsbot::Control c, std::optional<int> before, int value);
+
 protected:
     bool eventFilter(QObject *obj, QEvent *e) override;
 
