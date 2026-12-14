@@ -450,7 +450,7 @@ QToolTip {
 
 /* shortcut sheet */
 QFrame#Help {
-    background: rgba(12, 12, 13, 245);
+    background: rgb(12, 12, 13);
     border: 1px solid @line;
     border-radius: 12px;
 }

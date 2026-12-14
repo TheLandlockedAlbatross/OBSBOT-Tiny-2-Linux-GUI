@@ -57,6 +57,12 @@ bool hasSolidRed(const QImage &img)
     }
     return false;
 }
+// OBSBOT_SHOT_DIR=dir saves pictures of states no flag can reach (for review).
+void shot(QWidget *w, const char *name)
+{
+    const QString dir = qEnvironmentVariable("OBSBOT_SHOT_DIR");
+    if (!dir.isEmpty()) w->grab().save(dir + QLatin1Char('/') + QLatin1String(name) + QStringLiteral(".png"));
+}
 void wheel(QWidget *w, int dy = -120)
 {
     QWidget *top = w->window();
@@ -640,6 +646,7 @@ private slots:
         QVERIFY(!card->goButton(0)->isVisible());
         QVERIFY(!QApplication::activeModalWidget());
         QTest::keyClicks(card->nameEdit(0), QStringLiteral("Desk T"));  // T would toggle tracking as a window key
+        shot(r.win.get(), "rename-inline");
         QTest::keyClick(card->nameEdit(0), Qt::Key_Escape);
         QVERIFY(!card->nameEdit(0)->isVisible());
         QVERIFY(r.win->settingsOpen());
@@ -848,6 +855,10 @@ private slots:
                 ctrlComma = ctrlComma || l->text() == QStringLiteral("Ctrl+,");
                 hold = hold || l->text().contains(QStringLiteral("hold"));
             }
+            r.win->toggleHelp();
+            QApplication::processEvents();
+            shot(r.win.get(), "help-sheet");
+            r.win->toggleHelp();
             QVERIFY(ctrlComma);
             QVERIFY(hold);
             // The Settings button toggles the panel; it starts closed.

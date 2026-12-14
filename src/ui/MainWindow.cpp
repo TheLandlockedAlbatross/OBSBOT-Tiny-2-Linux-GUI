@@ -357,7 +357,7 @@ QWidget *MainWindow::buildHelp()
         {"+  −", "Zoom in / out"},          {"0", "Zoom 1×"},
         {"A", "Auto-zoom on / off"},       {"V", "Next field of view"},
         {"1 – 4", "Go to position"},        {"Ctrl+1 – 4", "Save position"},
-        {"Ctrl+Z", "Undo the last save"},  {"Shift+arrows", "Bigger steps, faster"},
+        {"Ctrl+Z", "Undo a save or change"}, {"Shift+arrows", "Bigger steps, faster"},
         {"Ctrl+,", "Settings"},            {"Shift+S", "Sleep / wake"},
         {"S", "Wake"},                     {"P", "Preview on / off"},
         {"M", "Mirror preview"},           {"Tab", "Move between controls"},
