@@ -1,11 +1,24 @@
 // Hardware smoke test: drives a REAL camera through CameraClient + SdkBackend.
 // Not part of the default test run (configure with -DOBSBOT_HW_TESTS=ON).
-// Only runtime state is touched: tracking mode, gimbal, zoom, sleep/wake.
-// Never touches boot mode, auto-sleep, FOV or auto-zoom (they may persist).
-// Puts back what it changes: tracking mode, gimbal position, zoom and
-// sleep state are restored to what they were when it started.
+//
+//   hw_smoke [motion] [settings] [features]     (default: all three)
+//
+// motion:   tracking mode, aim, coalescing, zoom, sleep/wake, refusal.
+// settings: every writable setting the camera reports (image, AI, voice,
+//           device; boot mode and auto-sleep included) is changed to another
+//           valid value, read back, and put back; at the end every setting
+//           is compared with the value it had at the start.
+// features: gimbal speed and stop, FOV read as zoom, the camera's own
+//           presets (only in a free slot) and the boot position.
+// Everything it changes is restored: tracking mode, gimbal position, zoom,
+// sleep state, every setting, presets and the boot position. FOV and
+// auto-zoom are left as found (zoom restored resets the FOV to "none", as it
+// was if the camera reported none). It never tilts further down than 30°.
 #include "CameraClient.h"
 #include "SdkBackend.h"
+#include "V4l2Controls.h"
+
+#include <linux/videodev2.h>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -41,9 +54,210 @@ static bool waitFor(const char *what, const std::function<bool()> &cond, int tim
     return false;
 }
 
+static bool near(double a, double b, double tol) { return std::abs(a - b) <= tol; }
+
+// Another valid value for a setting, for a change-and-restore round trip.
+static int otherValue(Control k, int v, const ControlCaps &caps)
+{
+    const ControlSpec &s = controlSpec(k);
+    if (s.kind == ControlKind::Toggle) return v ? 0 : 1;
+    if (s.kind == ControlKind::Choice) {
+        for (const auto &c : s.choices)
+            if (c.value != v && c.value >= caps.min && c.value <= caps.max) return c.value;
+        return v;
+    }
+    const int step = std::max(1, caps.step);
+    const int delta = std::max(step, ((caps.max - caps.min) / 10) / step * step);
+    return v + delta <= caps.max ? v + delta : v - delta;
+}
+
+static void settingsSection(CameraClient &c)
+{
+    std::printf("settings\n");
+    QSignalSpy failed(&c, &CameraClient::controlFailed);
+    ControlValues start = c.deviceState().controls;
+    int tried = 0, skipped = 0;
+    for (Control k : allControls()) {
+        const ControlSpec &s = controlSpec(k);
+        const auto v0 = c.deviceControlValue(k);
+        if (!c.isWritable(k) || !v0) {
+            if (c.isSupported(k))
+                std::printf("  note %-30s read only: %s\n", qPrintable(s.key),
+                            v0 ? qPrintable(controlValueLabel(k, *v0)) : "unread");
+            continue;
+        }
+        if (!c.controlTakesEffect(k)) {
+            std::printf("  skip %-30s inactive under its automatic mode\n", qPrintable(s.key));
+            ++skipped;
+            continue;
+        }
+        const int v1 = otherValue(k, *v0, c.controlCaps(k));
+        if (v1 == *v0) continue;
+        ++tried;
+        failed.clear();
+        c.setControl(k, v1);
+        const QByteArray what = (s.key + QStringLiteral(" %1 -> %2").arg(*v0).arg(v1)).toUtf8();
+        waitFor(what.constData(), [&] { return c.deviceControlValue(k) == v1 || !failed.isEmpty(); }, 8000, c);
+        if (!failed.isEmpty()) {
+            // A refusal is the camera's answer (reported to the user as such);
+            // an error is not.
+            const bool refused = failed.first().at(1).value<FailureKind>() == FailureKind::Refused;
+            std::printf("  %s %s: %s\n", refused ? "note" : "FAIL", qPrintable(s.key),
+                        qPrintable(failed.first().at(2).toString()));
+            if (!refused) ++failures;
+        }
+        c.setControl(k, *v0);
+        const QByteArray back = (s.key + QStringLiteral(" restored to %1").arg(*v0)).toUtf8();
+        waitFor(back.constData(), [&] { return c.deviceControlValue(k) == v0; }, 8000, c);
+    }
+    // Every setting as found (a slow read covers the limited zone too).
+    c.refresh();
+    QTest::qWait(1500);
+    int changed = 0;
+    for (Control k : allControls()) {
+        if (!c.isWritable(k) || !start[size_t(k)]) continue;
+        if (c.deviceControlValue(k) != start[size_t(k)]) {
+            std::printf("  FAIL %s is %d, was %d at the start\n", qPrintable(controlSpec(k).key),
+                        c.deviceControlValue(k).value_or(-999), *start[size_t(k)]);
+            ++changed;
+        }
+    }
+    failures += changed;
+    std::printf("  %s %d settings changed and restored, %d skipped, %d left different\n", changed ? "FAIL" : "ok  ",
+                tried, skipped, changed);
+}
+
+// The camera's own digital zoom on its video node. With a FOV preset in
+// effect the status block reports zoom 1.00 whatever this is (measured: FOV
+// 86 with zoom_absolute 13 reads as 1.00x), so the app's zoom cannot put it
+// back; this does, straight through V4L2.
+static std::optional<int> v4l2Zoom(std::optional<int> write = std::nullopt)
+{
+    SystemV4l2Device d;
+    const QString node = V4l2Controls::findTiny2Node();
+    if (node.isEmpty() || !d.open(node)) return std::nullopt;
+    if (write) d.set(V4L2_CID_ZOOM_ABSOLUTE, *write);
+    int v = 0;
+    const bool ok = d.get(V4L2_CID_ZOOM_ABSOLUTE, v);
+    d.close();
+    return ok ? std::optional<int>(v) : std::nullopt;
+}
+
+static void featuresSection(CameraClient &c)
+{
+    std::printf("features\n");
+    const CameraState first = c.deviceState();
+    const auto zoomNode0 = v4l2Zoom();
+    c.setTrackMode(TrackMode::Off);
+    waitFor("tracking off", [&] { return c.deviceState().mode == TrackMode::Off; }, 8000, c);
+    c.aim(0, 0);
+    waitFor("aim 0,0", [&] { return near(c.deviceState().yaw, 0, 2) && near(c.deviceState().pitch, 0, 2); }, 6000, c);
+
+    // Speed: moves while renewed, stops when told.
+    const double y0 = c.deviceState().yaw;
+    c.setGimbalSpeed(20, 0);
+    QTest::qWait(700);
+    c.stopGimbal();
+    waitFor("speed 20 deg/s moved the gimbal", [&] { return std::abs(c.deviceState().yaw - y0) > 5; }, 2000, c);
+    QTest::qWait(400);
+    const double yStop = c.deviceState().yaw;
+    QTest::qWait(600);
+    if (!near(c.deviceState().yaw, yStop, 1.0)) {
+        std::printf("  FAIL gimbal still moving after stop (%.1f -> %.1f)\n", yStop, c.deviceState().yaw);
+        ++failures;
+    } else {
+        std::printf("  ok   gimbal stopped at yaw %.1f\n", yStop);
+    }
+    // The dead-man stop: no renewals, the worker stops the camera.
+    c.setSpeedRenewMs(100000);
+    c.setGimbalSpeed(-20, 0);
+    QSignalSpy stopped(&c, &CameraClient::gimbalSpeedStopped);
+    waitFor("dead-man stop without renewals", [&] { return !stopped.isEmpty(); }, 3000, c);
+    c.setSpeedRenewMs(250);
+    c.stopGimbal();
+
+    // FOV is a crop reported as zoom.
+    const double zoom0 = c.deviceState().zoom;
+    c.setFov(Fov::Narrow65);
+    waitFor("FOV 65 reads as zoom 1.45", [&] { return near(c.deviceState().zoom, 1.45, 0.04); }, 8000, c);
+    c.setZoom(zoom0);
+    waitFor("zoom restored after FOV", [&] { return near(c.deviceState().zoom, zoom0, 0.04); }, 8000, c);
+
+    // Presets, only in a slot that is free (the user's are never touched).
+    const int slot = c.freeCameraPresetSlot();
+    if (!c.cameraPresetsKnown() || slot < 0) {
+        std::printf("  skip presets: %s\n", c.cameraPresetsKnown() ? "no free slot" : "list not read");
+    } else {
+        c.aim(15, -5);
+        waitFor("aim 15,-5", [&] { return near(c.deviceState().yaw, 15, 2); }, 6000, c);
+        c.saveCameraPreset(slot, QStringLiteral("hw_smoke"));
+        auto has = [&](const QString &name) {
+            for (const auto &p : c.deviceState().cameraPresets.value_or(QList<CameraPreset>{}))
+                if (p.id == slot && p.name == name) return true;
+            return false;
+        };
+        waitFor("preset saved and listed", [&] { return has(QStringLiteral("hw_smoke")); }, 6000, c);
+        c.renameCameraPreset(slot, QStringLiteral("hw_smoke 2"));
+        waitFor("preset renamed", [&] { return has(QStringLiteral("hw_smoke 2")); }, 6000, c);
+        c.aim(-15, 0);
+        waitFor("aim -15,0", [&] { return near(c.deviceState().yaw, -15, 2); }, 6000, c);
+        c.gotoCameraPreset(slot);
+        waitFor("went to the preset", [&] { return near(c.deviceState().yaw, 15, 2.5); }, 8000, c);
+        c.deleteCameraPreset(slot);
+        waitFor("preset deleted", [&] { return !has(QStringLiteral("hw_smoke 2")); }, 6000, c);
+    }
+
+    // Boot position: set, read back, put back exactly.
+    const auto boot0 = c.deviceState().bootPosition;
+    if (!boot0) {
+        std::printf("  skip boot position: not read\n");
+    } else {
+        c.aim(10, 0);
+        waitFor("aim 10,0", [&] { return near(c.deviceState().yaw, 10, 2); }, 6000, c);
+        c.setBootPositionHere();
+        waitFor("boot position set (read back)",
+                [&] { return c.deviceState().bootPosition && near(c.deviceState().bootPosition->yaw, 10, 2); }, 6000, c);
+        c.setBootPosition(*boot0);
+        waitFor("boot position restored exactly", [&] {
+            const auto b = c.deviceState().bootPosition;
+            return b && near(b->yaw, boot0->yaw, 0.05) && near(b->pitch, boot0->pitch, 0.05) &&
+                   near(b->zoom, boot0->zoom, 0.005);
+        }, 6000, c);
+    }
+
+    // Back to where it was.
+    c.aim(first.yaw, std::min(first.pitch, 30.0));
+    waitFor("aim restored", [&] { return near(c.deviceState().yaw, first.yaw, 2); }, 8000, c);
+    c.setZoom(first.zoom);
+    waitFor("zoom restored", [&] { return near(c.deviceState().zoom, first.zoom, 0.04); }, 8000, c);
+    if (zoomNode0 && v4l2Zoom() != zoomNode0) {
+        // Digital zoom first, then the FOV preset it was under (see v4l2Zoom).
+        v4l2Zoom(*zoomNode0);
+        QTest::qWait(1000);  // let the camera settle before the FOV request
+        if (first.fovReported) {
+            c.setFov(first.fov);
+            waitFor("FOV and status zoom as found", [&] {
+                return c.deviceState().fov == first.fov && near(c.deviceState().zoom, first.zoom, 0.04);
+            }, 4000, c);
+        }
+        const auto now = v4l2Zoom();
+        std::printf("  %s video node zoom restored to %d (now %d, status zoom %.2f)\n", now == zoomNode0 ? "ok  " : "FAIL",
+                    *zoomNode0, now.value_or(-1), c.deviceState().zoom);
+        if (now != zoomNode0) ++failures;
+    }
+    if (isSelectable(first.mode) && first.mode != TrackMode::Off) {
+        c.setTrackMode(first.mode);
+        QTest::qWait(1500);
+        std::printf("  note tracking mode restored to %s (camera reports %s)\n", qPrintable(trackModeLabel(first.mode)),
+                    qPrintable(trackModeLabel(c.deviceState().mode)));
+    }
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    QStringList sections = app.arguments().mid(1);
+    if (sections.isEmpty()) sections = {QStringLiteral("motion"), QStringLiteral("settings"), QStringLiteral("features")};
     CameraClient c(std::make_unique<SdkBackend>());
     QObject::connect(&c, &CameraClient::message, [](const QString &m, bool err) {
         std::printf("  %s %s\n", err ? "ERR " : "note", qPrintable(m));
@@ -60,6 +274,8 @@ int main(int argc, char **argv)
     std::printf("  %s, firmware %s, starting mode %s, %s\n", qPrintable(first.info.model), qPrintable(first.info.firmware),
                 qPrintable(trackModeLabel(first.mode)), qPrintable(runStateLabel(first.run)));
 
+    if (!sections.contains(QStringLiteral("motion"))) goto rest;
+    {
     // Connecting must not change the mode: watch it for 3 s.
     const TrackMode before = first.mode;
     QTest::qWait(3000);
@@ -161,6 +377,11 @@ int main(int argc, char **argv)
         c.setAwake(false);
         waitFor("asleep again, as found", [&] { return c.deviceState().run == RunState::Asleep; }, 8000, c);
     }
+
+    }
+rest:
+    if (sections.contains(QStringLiteral("settings"))) settingsSection(c);
+    if (sections.contains(QStringLiteral("features"))) featuresSection(c);
 
     std::printf("hw_smoke: %s (%d failure%s) in %.1f s\n", failures ? "FAILED" : "passed", failures,
                 failures == 1 ? "" : "s", total.elapsed() / 1000.0);

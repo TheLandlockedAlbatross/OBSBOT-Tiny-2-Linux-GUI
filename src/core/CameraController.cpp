@@ -2,6 +2,7 @@
 
 #include "DeviceEventRelay.h"
 
+#include <QDateTime>
 #include <QTimer>
 
 namespace obsbot {
@@ -322,6 +323,20 @@ void CameraController::execute(const Command &cmd)
     if (!m_state.connected) {
         emit commandFinished(cmd, false, describeFailure(cmd, Result::failure(-1), m_state), -1);
         return;
+    }
+
+    if (cmd.kind == Command::SetControl && int(cmd.control) >= 0 && int(cmd.control) < kControlCount) {
+        // Too soon after the last write of this setting: wait the rest of the
+        // interval without blocking the worker (polls and other commands go on;
+        // the client keeps the request pending, and coalesces newer ones).
+        const qint64 gap = qint64(controlMinIntervalMs(cmd.control) * m_timing.settingIntervalScale);
+        qint64 &last = m_lastWrite[size_t(cmd.control)];
+        const qint64 t = QDateTime::currentMSecsSinceEpoch();
+        if (gap > 0 && last > 0 && t - last < gap) {
+            QTimer::singleShot(int(gap - (t - last)), this, [this, cmd]() { execute(cmd); });
+            return;
+        }
+        last = t;
     }
 
     Result r = run(cmd);

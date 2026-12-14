@@ -284,6 +284,11 @@ std::optional<Control> governingControl(Control c)
     return std::nullopt;
 }
 
+int controlMinIntervalMs(Control c)
+{
+    return c == Control::Hdr ? 3000 : 0;
+}
+
 bool controlTakesEffect(Control c, const ControlValues &values)
 {
     const auto gov = governingControl(c);

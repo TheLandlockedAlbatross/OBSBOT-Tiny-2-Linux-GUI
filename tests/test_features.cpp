@@ -610,6 +610,14 @@ private slots:
         QCOMPARE(r.fake->truth().zoom, 1.5);
         r.client->resetBootPosition();
         QTRY_COMPARE(r.client->bootPosition(), std::optional<GimbalPosition>(GimbalPosition{}));
+        // Exact values, kept inside the gimbal's range.
+        r.client->setBootPosition({45, 0, 1.4});
+        QCOMPARE(r.client->bootPosition(), std::optional<GimbalPosition>(GimbalPosition{45, 0, 1.4}));
+        QTRY_COMPARE(r.fake->truth().bootPosition, std::optional<GimbalPosition>(GimbalPosition{45, 0, 1.4}));
+        r.client->setBootPosition({0, 500, 9});
+        QCOMPARE(r.client->bootPosition()->pitch, kPitchMax);
+        QCOMPARE(r.client->bootPosition()->zoom, 4.0);
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldBootPosition));
         // Refused: reported for the boot position field.
         QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
         r.fake->ignoreCalls(QStringLiteral("setBootPosition"));
@@ -690,6 +698,41 @@ private slots:
         c.setBootPositionHere();
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Unsupported);
+    }
+
+    void hdrSwitchesAreSpacedOut()
+    {
+        // Regression (measured on a Tiny 2): HDR switched back within 3 s was
+        // read back as switched and then undone by the camera. The worker now
+        // waits out the interval; here it is scaled down to 400 ms.
+        CameraController::Timing t = Rig::timing();
+        t.settingIntervalScale = 400.0 / controlMinIntervalMs(Control::Hdr);
+        Rig r(FakeBackend::Options{}, 1500, t);
+        r.startConnected();
+        QCOMPARE(controlMinIntervalMs(Control::Hdr), 3000);
+        QCOMPARE(controlMinIntervalMs(Control::Brightness), 0);
+        r.client->setControl(Control::Hdr, 1);
+        QTRY_COMPARE(r.fake->truth().controls[size_t(Control::Hdr)], std::optional<int>(1));
+        QElapsedTimer since;
+        since.start();
+        r.client->setControl(Control::Hdr, 0);
+        r.client->setControl(Control::Brightness, 70);  // other settings are not held up
+        QTRY_COMPARE(r.fake->truth().controls[size_t(Control::Brightness)], std::optional<int>(70));
+        QCOMPARE(r.fake->truth().controls[size_t(Control::Hdr)], std::optional<int>(1));
+        QVERIFY(r.client->isPending(Control::Hdr));
+        QCOMPARE(r.client->controlValue(Control::Hdr), std::optional<int>(0));
+        QTRY_COMPARE(r.fake->truth().controls[size_t(Control::Hdr)], std::optional<int>(0));
+        QVERIFY2(since.elapsed() >= 300, qPrintable(QString::number(since.elapsed())));
+        QTRY_VERIFY(!r.client->isPending(Control::Hdr));
+        // Several changes while one waits: the 0 in between is never sent.
+        r.fake->clearCalls();
+        for (int v : {1, 0, 1}) r.client->setControl(Control::Hdr, v);
+        QTRY_COMPARE(r.client->deviceControlValue(Control::Hdr), std::optional<int>(1));
+        QTest::qWait(600);
+        const QStringList calls = r.fake->calls();
+        QVERIFY(!calls.isEmpty() && calls.size() <= 2);
+        for (const QString &c : calls) QCOMPARE(c, QStringLiteral("setControl:hdr=1"));
+        QCOMPARE(r.fake->truth().controls[size_t(Control::Hdr)], std::optional<int>(1));
     }
 
     void unsupportedPresetsAreReported()

@@ -151,6 +151,11 @@ bool controlTakesEffect(Control c, const ControlValues &values);
 // Settings that are slow to read (one camera round trip each): read on
 // connect and after they are changed, not on every settings poll.
 ControlSet slowControls();
+// The shortest time between two writes of a setting the camera can take, in
+// ms (0: none). HDR: a second switch within 3 s is read back at once and then
+// undone by the camera when the first one completes (measured on a Tiny 2;
+// the SDK header recommends 3 s).
+int controlMinIntervalMs(Control c);
 
 }  // namespace obsbot
 

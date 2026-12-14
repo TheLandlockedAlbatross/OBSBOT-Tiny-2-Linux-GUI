@@ -943,11 +943,22 @@ void CameraClient::setBootPositionHere()
         failField(FieldBootPosition, FailureKind::NotReady, QStringLiteral("The camera's position is not known yet."));
         return;
     }
+    sendBootPosition({m_device.yaw, m_device.pitch, m_device.zoomKnown ? m_device.zoom : 1.0});
+}
+
+void CameraClient::setBootPosition(const GimbalPosition &p)
+{
+    if (!guard(false)) return;
+    sendBootPosition({clampYaw(p.yaw), clampPitch(p.pitch), clampZoom(p.zoom)});
+}
+
+void CameraClient::sendBootPosition(const GimbalPosition &p)
+{
     Command c = make(Command::BootPosSet);
-    c.value = m_device.yaw;
-    c.value2 = m_device.pitch;
-    c.value3 = m_device.zoomKnown ? m_device.zoom : 1.0;
-    m_desired.bootPosition = GimbalPosition{c.value, c.value2, c.value3};
+    c.value = p.yaw;
+    c.value2 = p.pitch;
+    c.value3 = p.zoom;
+    m_desired.bootPosition = p;
     m_holds[FieldBootPosition].channel = Command::ChBoot;
     hold(FieldBootPosition, c.id);
     submit(c);

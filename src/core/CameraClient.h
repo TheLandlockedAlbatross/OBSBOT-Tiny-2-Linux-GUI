@@ -145,6 +145,7 @@ public:
     // ---- the camera's boot position ----
     std::optional<GimbalPosition> bootPosition() const { return m_display.bootPosition; }
     void setBootPositionHere();  // the current gimbal position and zoom
+    void setBootPosition(const GimbalPosition &p);  // exact values (yaw, pitch clamped; zoom 1..4)
     void gotoBootPosition();
     void resetBootPosition();    // back to the camera's default
 
@@ -180,6 +181,7 @@ private:
     static QString refusedText(Field f, const CameraState &desired);
     bool matchesControl(int c) const;
     void sendSpeed();
+    void sendBootPosition(const GimbalPosition &p);
     bool guardControl(Control c);
     void holdControl(Control c, quint64 id);
     void holdPresets(const QList<CameraPreset> &want, quint64 id, Command::Channel ch);

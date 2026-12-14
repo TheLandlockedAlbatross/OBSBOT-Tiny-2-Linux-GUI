@@ -7,6 +7,7 @@
 #include "ICameraBackend.h"
 
 #include <QObject>
+#include <array>
 #include <memory>
 
 class QTimer;
@@ -32,6 +33,9 @@ public:
         // While a speed move runs, the tilt is checked this often against the
         // downward limit (kPitchMax).
         int speedGuardMs = 100;
+        // Scales the settings' minimum write intervals (controlMinIntervalMs);
+        // tests shorten them.
+        double settingIntervalScale = 1.0;
     };
 
     explicit CameraController(std::unique_ptr<ICameraBackend> backend, QObject *parent = nullptr);
@@ -86,6 +90,8 @@ private:
     CameraState m_state;
     int m_failures = 0;
     int m_pollsSinceSettings = 0;
+    // When each setting was last written (steady clock ms; for minimum intervals).
+    std::array<qint64, kControlCount> m_lastWrite{};
     bool m_speedActive = false;
     double m_speedPitch = 0.0;
     bool m_running = false;
