@@ -25,14 +25,6 @@ void tiny2SdkCaps(ControlCapsArray &caps);
 TrackMode bootModeFromByte(int byte);
 int bootModeToByte(TrackMode m);
 
-// The SDK's speed call takes (pitch, pan) with pan positive turning toward
-// negative yaw (measured); the app uses the angle signs for both.
-struct SdkSpeed {
-    double pitch = 0.0;
-    double pan = 0.0;
-};
-SdkSpeed sdkGimbalSpeed(double yawSpeed, double pitchSpeed);
-
 // Preset position records.
 CameraPreset presetFromSdk(const Device::PresetPosInfo &p, const QString &name);
 Device::PresetPosInfo presetToSdk(const CameraPreset &p);

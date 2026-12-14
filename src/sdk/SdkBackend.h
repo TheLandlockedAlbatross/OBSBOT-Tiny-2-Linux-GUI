@@ -33,7 +33,7 @@ public:
     void readCapabilities(ControlCapsArray &caps) override;
     Result readControls(const ControlSet &which, CameraState &state) override;
     Result setControl(Control c, int value) override;
-    Result gimbalSpeed(double yawSpeed, double pitchSpeed) override;
+    Result gimbalMoveTo(double yaw, double pitch, double yawSpeed, double pitchSpeed) override;
     Result gimbalStop() override;
     Result readCameraPresets(QList<CameraPreset> &out) override;
     Result storeCameraPreset(const CameraPreset &p) override;

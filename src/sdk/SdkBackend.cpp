@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace obsbot {
@@ -168,10 +169,11 @@ Result SdkBackend::setControl(Control c, int value)
 
 // ---- gimbal speed ----------------------------------------------------------------
 
-Result SdkBackend::gimbalSpeed(double yawSpeed, double pitchSpeed)
+Result SdkBackend::gimbalMoveTo(double yaw, double pitch, double yawSpeed, double pitchSpeed)
 {
     if (!m_dev) return Result::failure(-1);
-    return sdk::gimbalSpeed(*m_dev, yawSpeed, pitchSpeed);
+    static const sdk::HoldCall via = sdk::holdCallFromEnv(std::getenv("OBSBOT_HOLD_CALL"));
+    return sdk::gimbalMoveTo(*m_dev, via, yaw, pitch, yawSpeed, pitchSpeed);
 }
 
 Result SdkBackend::gimbalStop()

@@ -38,7 +38,7 @@ public:
     void failReads(bool fail);                 // status/gimbal reads fail
     void setTruth(const CameraState &s);       // what the camera "really" is
     void setPersonInView(bool on);
-    CameraState truth() const;
+    CameraState truth() const;                 // includes motion so far
     // Settings: what the simulated camera supports (default: a Tiny 2).
     void setCaps(Control c, const ControlCaps &caps);
     // The camera accepts the setting but keeps its value (a refusal).
@@ -48,8 +48,16 @@ public:
     void ignoreCalls(const QString &name, bool ignore = true);
     // Change a setting behind the app's back (e.g. by gesture or voice).
     void setControlTruth(Control c, int value);
-    double yawSpeed() const;                   // current speed move, deg/s
+    // The app is gone (killed, crashed): from now on nothing it sends reaches
+    // the camera, and nobody stops it. Whatever motion the camera was given
+    // goes on as the camera would carry it out on its own.
+    void sever();
+    double yawSpeed() const;                   // how fast it turns now, deg/s
     double pitchSpeed() const;
+    // A bare speed command, like the SDK's aiSetGimbalSpeedCtrlR: the camera
+    // turns until countermanded, whatever happens to the app. The app no
+    // longer uses one; kept to show what it would do.
+    Result gimbalSpeed(double yawSpeed, double pitchSpeed);
     QStringList calls() const;                 // setter calls, in order
     int setterCallCount() const;
     void clearCalls();
@@ -71,7 +79,7 @@ public:
     void readCapabilities(ControlCapsArray &caps) override;
     Result readControls(const ControlSet &which, CameraState &state) override;
     Result setControl(Control c, int value) override;
-    Result gimbalSpeed(double yawSpeed, double pitchSpeed) override;
+    Result gimbalMoveTo(double yaw, double pitch, double yawSpeed, double pitchSpeed) override;
     Result gimbalStop() override;
     Result readCameraPresets(QList<CameraPreset> &out) override;
     Result storeCameraPreset(const CameraPreset &p) override;
@@ -84,7 +92,7 @@ public:
     Result resetBootPosition() override;
 
 private:
-    void integrateSpeedLocked();
+    void integrateSpeedLocked() const;
     void delay() const;
     void notify(const QString &serial, bool added);
     bool visibleLocked() const;
@@ -93,7 +101,7 @@ private:
 
     mutable QMutex m_mutex;
     Options m_opts;
-    CameraState m_truth;
+    mutable CameraState m_truth;  // mutable: motion is integrated on every look
     TrackMode m_switchTarget = TrackMode::Off;
     QElapsedTimer m_clock;
     qint64 m_switchUntil = -1;
@@ -108,7 +116,12 @@ private:
     std::array<qint64, kControlCount> m_lagUntil{};
     QStringList m_ignoredCalls;
     double m_yawSpeed = 0.0, m_pitchSpeed = 0.0;
-    qint64 m_speedSince = 0;
+    mutable qint64 m_speedSince = 0;
+    // A move to a target at a speed: it ends at the target.
+    mutable bool m_moving = false;
+    double m_targetYaw = 0.0, m_targetPitch = 0.0;
+    double m_moveYawSpeed = 0.0, m_movePitchSpeed = 0.0;
+    bool m_severed = false;
     QList<CameraPreset> m_presets;
     QMutex m_cbMutex;
     DevicesChanged m_onChanged;

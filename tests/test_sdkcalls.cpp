@@ -90,9 +90,13 @@ struct FakeDev {
         return rec(QStringLiteral("getAutoSelect"));
     }
 
-    int32_t aiSetGimbalSpeedCtrlR(double pitch, double pan, double roll)
+    int32_t gimbalSetSpeedPositionR(float roll, float pitch, float yaw, float sRoll, float sPitch, float sYaw)
     {
-        return rec(QStringLiteral("speed pitch %1 pan %2 roll %3").arg(pitch).arg(pan).arg(roll));
+        return rec(QStringLiteral("speedpos %1 %2 %3 @ %4 %5 %6").arg(roll).arg(pitch).arg(yaw).arg(sRoll).arg(sPitch).arg(sYaw));
+    }
+    int32_t aiSetGimbalMotorAngleR(float pitch, float yaw, float roll)
+    {
+        return rec(QStringLiteral("angle %1 %2 %3").arg(pitch).arg(yaw).arg(roll));
     }
 
     int32_t aiGetGimbalPresetListR(Device::DevDataArray *ids)
@@ -277,11 +281,19 @@ private slots:
         for (Control c : allControls()) QVERIFY(!s.controls[size_t(c)]);
     }
 
-    void speedSignsReachTheCall()
+    // A held move's target: angles in the order each call takes them, inside
+    // the app's limits (55 down) and the call's own range; speeds as
+    // magnitudes, a still axis given a small one.
+    void holdTargetsReachTheCall()
     {
         FakeDev d;
-        QVERIFY(sdk::gimbalSpeed(d, 20, -10).ok);
-        QCOMPARE(d.log, QStringList{"speed pitch -10 pan -20 roll 0"});
+        QVERIFY(sdk::gimbalMoveTo(d, sdk::HoldCall::SpeedPosition, 20, -10, -30, 0).ok);
+        QVERIFY(sdk::gimbalMoveTo(d, sdk::HoldCall::SpeedPosition, 135, 70, 200, 45).ok);
+        QVERIFY(sdk::gimbalMoveTo(d, sdk::HoldCall::MotorAngle, 135, 70, 20, 0).ok);
+        QCOMPARE(d.log, (QStringList{"speedpos 0 -10 20 @ 0 1 30", "speedpos 0 55 120 @ 0 45 90", "angle 55 135 0"}));
+        QCOMPARE(sdk::holdCallFromEnv(nullptr), sdk::HoldCall::SpeedPosition);
+        QCOMPARE(sdk::holdCallFromEnv("speedpos"), sdk::HoldCall::SpeedPosition);
+        QCOMPARE(sdk::holdCallFromEnv("angle"), sdk::HoldCall::MotorAngle);
     }
 
     void presetsReadWithNamesInIdOrder()

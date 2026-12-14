@@ -71,12 +71,16 @@ public:
         return Result::unsupported();
     }
 
-    // ---- gimbal speed control ----
-    // Degrees per second, same signs as the angles (positive yaw speed makes
-    // yaw grow, positive pitch speed looks further down). The camera keeps
-    // moving until told otherwise; the worker stops it.
-    virtual Result gimbalSpeed(double yawSpeed, double pitchSpeed)
+    // ---- hold-to-move ----
+    // Go to (yaw, pitch) at about these speeds (degrees per second, magnitudes)
+    // and rest there. The worker renews a target a little ahead of the camera
+    // while a move is held, so if the app dies or stalls the camera stops by
+    // itself at the last target: the firmware has no dead-man for a bare
+    // speed command, which turns on until told otherwise (measured).
+    virtual Result gimbalMoveTo(double yaw, double pitch, double yawSpeed, double pitchSpeed)
     {
+        (void)yaw;
+        (void)pitch;
         (void)yawSpeed;
         (void)pitchSpeed;
         return Result::unsupported();

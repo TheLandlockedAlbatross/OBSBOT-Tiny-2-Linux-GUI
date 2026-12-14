@@ -3,6 +3,7 @@
 #include <QMutexLocker>
 #include <QThread>
 #include <algorithm>
+#include <cmath>
 
 namespace obsbot {
 
@@ -61,23 +62,40 @@ void FakeBackend::setControlTruth(Control c, int value)
     m_truth.controls[size_t(c)] = value;
 }
 
+static double towards(double from, double to, double speed)
+{
+    return from == to ? 0.0 : (to > from ? speed : -speed);
+}
+
 double FakeBackend::yawSpeed() const
 {
     QMutexLocker l(&m_mutex);
-    return m_yawSpeed;
+    integrateSpeedLocked();
+    return m_moving ? towards(m_truth.yaw, m_targetYaw, m_moveYawSpeed) : m_yawSpeed;
 }
 
 double FakeBackend::pitchSpeed() const
 {
     QMutexLocker l(&m_mutex);
-    return m_pitchSpeed;
+    integrateSpeedLocked();
+    return m_moving ? towards(m_truth.pitch, m_targetPitch, m_movePitchSpeed) : m_pitchSpeed;
 }
 
-void FakeBackend::integrateSpeedLocked()
+void FakeBackend::integrateSpeedLocked() const
 {
     const qint64 now = m_clock.elapsed();
     const double dt = (now - m_speedSince) / 1000.0;
     m_speedSince = now;
+    if (m_moving) {
+        auto step = [dt](double from, double to, double speed) {
+            const double d = to - from, most = speed * dt;
+            return std::abs(d) <= most ? to : from + (d > 0 ? most : -most);
+        };
+        m_truth.yaw = step(m_truth.yaw, m_targetYaw, m_moveYawSpeed);
+        m_truth.pitch = step(m_truth.pitch, m_targetPitch, m_movePitchSpeed);
+        if (m_truth.yaw == m_targetYaw && m_truth.pitch == m_targetPitch) m_moving = false;
+        return;
+    }
     if (m_yawSpeed == 0.0 && m_pitchSpeed == 0.0) return;
     // The real gimbal stops at its mechanical ends, not at the app's limits.
     m_truth.yaw = std::clamp(m_truth.yaw + m_yawSpeed * dt, kYawMin, kYawMax);
@@ -96,7 +114,7 @@ void FakeBackend::delay() const
 
 bool FakeBackend::visibleLocked() const
 {
-    return m_opts.plugged && m_clock.elapsed() - m_pluggedAt >= m_opts.detectDelayMs;
+    return !m_severed && m_opts.plugged && m_clock.elapsed() - m_pluggedAt >= m_opts.detectDelayMs;
 }
 
 void FakeBackend::plug()
@@ -158,12 +176,20 @@ void FakeBackend::setPersonInView(bool on)
 void FakeBackend::setTruth(const CameraState &s)
 {
     QMutexLocker l(&m_mutex);
+    integrateSpeedLocked();
     m_truth = s;
+}
+
+void FakeBackend::sever()
+{
+    QMutexLocker l(&m_mutex);
+    m_severed = true;
 }
 
 CameraState FakeBackend::truth() const
 {
     QMutexLocker l(&m_mutex);
+    integrateSpeedLocked();
     return m_truth;
 }
 
@@ -312,6 +338,7 @@ Result FakeBackend::aim(double yaw, double pitch)
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("aim:%1,%2").arg(yaw, 0, 'f', 1).arg(pitch, 0, 'f', 1), true);
     if (r.ok && !m_ignoredCalls.contains(QLatin1String("aim"))) {
+        m_moving = false;
         m_truth.yaw = clampYaw(yaw);
         m_truth.pitch = clampPitch(pitch);
     }
@@ -324,6 +351,7 @@ Result FakeBackend::recentre()
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("recentre"), true);
     if (r.ok) {
+        m_moving = false;
         m_truth.yaw = 0;
         m_truth.pitch = 0;
     }
@@ -386,8 +414,31 @@ Result FakeBackend::gimbalSpeed(double yawSpeed, double pitchSpeed)
     Result r = setterPrologue(QStringLiteral("gimbalSpeed:%1,%2").arg(yawSpeed, 0, 'f', 1).arg(pitchSpeed, 0, 'f', 1), true);
     if (!r.ok) return r;
     integrateSpeedLocked();
+    m_moving = false;
     m_yawSpeed = yawSpeed;
     m_pitchSpeed = pitchSpeed;
+    return r;
+}
+
+Result FakeBackend::gimbalMoveTo(double yaw, double pitch, double yawSpeed, double pitchSpeed)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("gimbalMoveTo:%1,%2@%3,%4")
+                                  .arg(yaw, 0, 'f', 1)
+                                  .arg(pitch, 0, 'f', 1)
+                                  .arg(yawSpeed, 0, 'f', 1)
+                                  .arg(pitchSpeed, 0, 'f', 1),
+                              true);
+    if (!r.ok) return r;
+    integrateSpeedLocked();
+    m_yawSpeed = m_pitchSpeed = 0;
+    // The real gimbal stops at its mechanical ends, not at the app's limits.
+    m_targetYaw = std::clamp(yaw, kYawMin, kYawMax);
+    m_targetPitch = std::clamp(pitch, -90.0, 90.0);
+    m_moveYawSpeed = std::abs(yawSpeed);
+    m_movePitchSpeed = std::abs(pitchSpeed);
+    m_moving = true;
     return r;
 }
 
@@ -400,6 +451,7 @@ Result FakeBackend::gimbalStop()
     integrateSpeedLocked();
     m_yawSpeed = 0;
     m_pitchSpeed = 0;
+    m_moving = false;
     return r;
 }
 
@@ -460,6 +512,7 @@ Result FakeBackend::gotoCameraPreset(int id)
     if (!r.ok) return r;
     for (const auto &e : m_presets) {
         if (e.id == id) {
+            m_moving = false;
             m_truth.yaw = e.position.yaw;
             m_truth.pitch = e.position.pitch;
             m_truth.zoom = e.position.zoom;
@@ -494,6 +547,7 @@ Result FakeBackend::gotoBootPosition()
     Result r = setterPrologue(QStringLiteral("gotoBootPosition"), true);
     if (!r.ok) return r;
     const GimbalPosition p = m_truth.bootPosition.value_or(GimbalPosition{});
+    m_moving = false;
     m_truth.yaw = p.yaw;
     m_truth.pitch = p.pitch;
     m_truth.zoom = p.zoom;

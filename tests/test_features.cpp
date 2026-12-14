@@ -529,6 +529,101 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(r.fake->yawSpeed(), 0.0, 1000);
     }
 
+    // Hold-to-move must end on the camera's side when the app vanishes: the
+    // firmware has no dead-man of its own, so a bare speed command left running
+    // turns the camera to its end stop (measured: SIGKILL during `obsbot
+    // speed`). Within about a second the camera has to be at rest, a few
+    // degrees on, with no stop sent.
+    static double restingAfter(FakeBackend *fake, double from)
+    {
+        QTest::qWait(1000);
+        const double a = fake->truth().yaw;
+        QTest::qWait(300);
+        const double b = fake->truth().yaw;
+        if (std::abs(b - a) > 0.2) return 1000.0;  // still turning
+        return std::abs(b - from);
+    }
+
+    void heldMoveComesToRestWhenTheAppIsGone()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.yaw = 0;
+        r.fake->setTruth(t);
+        r.startConnected();
+        r.client->setSpeedRenewMs(60);
+        r.client->setGimbalSpeed(30, 0);
+        QTRY_VERIFY(r.fake->truth().yaw > 3);
+        const double at = r.fake->truth().yaw;
+        r.fake->sever();  // SIGKILL: nothing the app sends arrives any more
+        const double travel = restingAfter(r.fake, at);
+        QVERIFY2(travel < 10.0, qPrintable(QStringLiteral("moved on %1 deg").arg(travel)));
+    }
+
+    void heldMoveComesToRestWhenTheWorkerStalls()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.yaw = 0;
+        r.fake->setTruth(t);
+        r.startConnected();
+        r.client->setSpeedRenewMs(60);
+        r.client->setGimbalSpeed(30, 0);
+        QTRY_VERIFY(r.fake->truth().yaw > 3);
+        const double at = r.fake->truth().yaw;
+        r.fake->setLatency(2500);  // the worker's next camera call hangs
+        const double travel = restingAfter(r.fake, at);
+        r.fake->setLatency(0);
+        r.client->stopGimbal();
+        QVERIFY2(travel < 10.0, qPrintable(QStringLiteral("moved on %1 deg").arg(travel)));
+    }
+
+    // Near the downward limit the target itself stops at the limit, so a
+    // camera left alone there rests at 55 at most.
+    void heldTargetsStayInsideTheTiltLimit()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.pitch = 50;
+        r.fake->setTruth(t);
+        r.startConnected();
+        r.client->setSpeedRenewMs(60);
+        r.client->setGimbalSpeed(0, 40);
+        QTRY_VERIFY(r.fake->truth().pitch > 51);
+        r.fake->sever();
+        QTest::qWait(600);
+        QVERIFY(r.fake->truth().pitch <= kPitchMax);
+        int moves = 0;
+        for (const QString &c : r.fake->calls()) {
+            if (!c.startsWith(QLatin1String("gimbalMoveTo:"))) continue;
+            ++moves;
+            const double pitch = c.section(':', 1).section('@', 0, 0).section(',', 1).toDouble();
+            QVERIFY2(pitch <= kPitchMax, qPrintable(c));
+        }
+        QVERIFY(moves > 0);
+    }
+
+    // Without a reading there is no target to give: a new move fails.
+    void heldMoveDoesNotStartBlind()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.fake->failReads(true);
+        r.fake->clearCalls();
+        r.client->setGimbalSpeed(20, 0);
+        QTRY_VERIFY(!r.client->isGimbalMoving());
+        QTRY_VERIFY(!msgs.isEmpty());
+        QVERIFY(msgs.last().at(0).toString().contains("did not move"));
+        for (const QString &c : r.fake->calls()) QVERIFY2(!c.startsWith(QLatin1String("gimbalMoveTo")), qPrintable(c));
+    }
+
     void speedWhileTrackingTurnsTrackingOffFirst()
     {
         Rig r;
@@ -540,7 +635,10 @@ private slots:
         QVERIFY(msgs.last().at(0).toString().contains("Tracking is off"));
         QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
         const QStringList calls = r.fake->calls();
-        QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < calls.indexOf(QStringLiteral("gimbalSpeed:10.0,0.0")));
+        // The first target: a quarter second ahead at 10 deg/s, the tilt held.
+        const qsizetype move = calls.indexOf(QStringLiteral("gimbalMoveTo:14.5,-6.0@10.0,0.0"));
+        QVERIFY2(move >= 0, qPrintable(calls.join(' ')));
+        QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < move);
         r.client->stopGimbal();
         QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
     }
@@ -735,7 +833,7 @@ private slots:
         CameraState st;
         QCOMPARE(b.readControls(allControlSet(), st).code, kUnsupportedCode);
         QCOMPARE(b.setControl(Control::Hdr, 1).code, kUnsupportedCode);
-        QCOMPARE(b.gimbalSpeed(1, 1).code, kUnsupportedCode);
+        QCOMPARE(b.gimbalMoveTo(1, 1, 1, 1).code, kUnsupportedCode);
         QCOMPARE(b.gimbalStop().code, kUnsupportedCode);
         QList<CameraPreset> l;
         QCOMPARE(b.readCameraPresets(l).code, kUnsupportedCode);
@@ -885,7 +983,7 @@ private slots:
         struct Minimal : FakeBackend {
             Result readCameraPresets(QList<CameraPreset> &) override { return Result::unsupported(); }
             Result storeCameraPreset(const CameraPreset &) override { return Result::unsupported(); }
-            Result gimbalSpeed(double, double) override { return Result::unsupported(); }
+            Result gimbalMoveTo(double, double, double, double) override { return Result::unsupported(); }
         };
         auto b = std::make_unique<Minimal>();
         CameraClient c(std::move(b));

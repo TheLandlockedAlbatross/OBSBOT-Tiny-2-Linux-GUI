@@ -131,11 +131,6 @@ int bootModeToByte(TrackMode m)
     return (s.mode << 4) | (s.sub & 0x0f);
 }
 
-SdkSpeed sdkGimbalSpeed(double yawSpeed, double pitchSpeed)
-{
-    return {clampGimbalSpeed(pitchSpeed), -clampGimbalSpeed(yawSpeed)};
-}
-
 GimbalPosition positionFromSdk(const Device::PresetPosInfo &p)
 {
     return {double(p.yaw), double(p.pitch), clampZoom(p.zoom)};

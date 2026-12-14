@@ -194,16 +194,6 @@ private slots:
         QCOMPARE(sdk::bootModeToByte(TrackMode::UpperBody), 0x21);
     }
 
-    void speedSigns()
-    {
-        // Measured: pan +20 turns toward negative yaw; pitch + looks down.
-        const auto s = sdk::sdkGimbalSpeed(20, 10);
-        QCOMPARE(s.pan, -20.0);
-        QCOMPARE(s.pitch, 10.0);
-        QCOMPARE(sdk::sdkGimbalSpeed(-999, 999).pan, kGimbalSpeedMax);
-        QCOMPARE(sdk::sdkGimbalSpeed(-999, 999).pitch, kGimbalSpeedMax);
-    }
-
     void presetRecords()
     {
         CameraPreset p{2, QStringLiteral("Desk"), {30.5, -5, 2.0}};

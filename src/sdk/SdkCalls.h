@@ -143,11 +143,40 @@ Result readControls(Dev &d, const ControlSet &which, CameraState &state)
     return result;
 }
 
-template <class Dev>
-Result gimbalSpeed(Dev &d, double yawSpeed, double pitchSpeed)
+// Which SDK call carries a held move's look-ahead target. Both end at the
+// target by themselves; neither is a bare speed command, which the camera
+// runs until told otherwise.
+enum class HoldCall {
+    // gimbalSetSpeedPositionR: target and reference speed (yaw within 120).
+    SpeedPosition,
+    // aiSetGimbalMotorAngleR: target only, at the camera's own speed (the
+    // call `aim` uses).
+    MotorAngle,
+};
+
+// OBSBOT_HOLD_CALL=angle picks MotorAngle; anything else SpeedPosition.
+inline HoldCall holdCallFromEnv(const char *value)
 {
-    const SdkSpeed s = sdkGimbalSpeed(yawSpeed, pitchSpeed);
-    return sdkResult(d.aiSetGimbalSpeedCtrlR(s.pitch, s.pan, 0.0), "aiSetGimbalSpeedCtrlR");
+    return value && std::strcmp(value, "angle") == 0 ? HoldCall::MotorAngle : HoldCall::SpeedPosition;
+}
+
+inline constexpr double kSpeedPositionYawMax = 120.0;  // the call's documented range
+inline constexpr double kSpeedPositionSpeedMin = 1.0;  // a still axis is held, not left free
+inline constexpr double kSpeedPositionSpeedMax = 90.0;
+
+template <class Dev>
+Result gimbalMoveTo(Dev &d, HoldCall via, double yaw, double pitch, double yawSpeed, double pitchSpeed)
+{
+    yaw = clampYaw(yaw);
+    pitch = clampPitch(pitch);
+    if (via == HoldCall::MotorAngle)
+        return sdkResult(d.aiSetGimbalMotorAngleR(float(pitch), float(yaw), 0.0f), "aiSetGimbalMotorAngleR");
+    auto speed = [](double s) {
+        return float(std::clamp(std::abs(s), kSpeedPositionSpeedMin, kSpeedPositionSpeedMax));
+    };
+    yaw = std::clamp(yaw, -kSpeedPositionYawMax, kSpeedPositionYawMax);
+    return sdkResult(d.gimbalSetSpeedPositionR(0.0f, float(pitch), float(yaw), 0.0f, speed(pitchSpeed), speed(yawSpeed)),
+                     "gimbalSetSpeedPositionR");
 }
 
 template <class Dev>

@@ -30,9 +30,13 @@ public:
         // A gimbal speed move stops unless renewed within this time, so a
         // stuck or closed UI never leaves the camera turning.
         int speedDeadmanMs = 600;
-        // While a speed move runs, the tilt is checked this often against the
-        // downward limit (kPitchMax).
+        // While a move is held, the worker reads the gimbal this often, checks
+        // the tilt against the downward limit (kPitchMax) and renews the
+        // camera's target.
         int speedGuardMs = 100;
+        // The target is this far ahead of the camera, in time at the held
+        // speed: how far it goes on by itself if the app dies or stalls.
+        int speedLookaheadMs = 250;
         // Scales the settings' minimum write intervals (controlMinIntervalMs);
         // tests shorten them.
         double settingIntervalScale = 1.0;
@@ -78,6 +82,7 @@ private:
     Result runSpeed(const Command &cmd);
     void stopSpeed(bool notify, bool atLimit);
     void speedGuard();
+    Result sendStep(double yaw, double pitch);
     void readExtras(CameraState &s, bool presets, bool boot);
     void afterCommand(const Command &cmd, const Result &r, CameraState &s);
 
@@ -93,7 +98,8 @@ private:
     // When each setting was last written (steady clock ms; for minimum intervals).
     std::array<qint64, kControlCount> m_lastWrite{};
     bool m_speedActive = false;
-    double m_speedPitch = 0.0;
+    double m_speedYaw = 0.0, m_speedPitch = 0.0;
+    double m_holdYaw = 0.0, m_holdPitch = 0.0;  // an axis not moving stays here
     bool m_running = false;
     std::shared_ptr<DeviceEventRelay> m_relay;
 };

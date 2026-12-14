@@ -4,6 +4,7 @@
 
 #include <QTimer>
 #include <chrono>
+#include <cmath>
 
 namespace obsbot {
 
@@ -74,8 +75,8 @@ void CameraController::publish(const CameraState &s)
 void CameraController::lose(bool unresponsive, const DeviceInfo &info)
 {
     m_failures = 0;
-    // A camera given up on while it turns would turn on: nothing renews or
-    // stops it after this. Tell it to stop (best effort; it may be gone).
+    // A camera given up on while it turns would go on to its last target:
+    // tell it to stop now (best effort; it may be gone).
     if (m_speedActive) m_backend->gimbalStop();
     m_speedActive = false;
     if (m_deadman) m_deadman->stop();
@@ -233,29 +234,53 @@ Result CameraController::runSpeed(const Command &cmd)
         Result r = m_backend->gimbalStop();
         return was ? r : Result::success();
     }
+    // The camera is sent a target just ahead of where it is, so it needs a
+    // fresh reading; without one it does not move.
+    double y = 0, p = 0;
+    const Result read = m_backend->readGimbal(y, p);
+    if (!read.ok) {
+        // A move under way stops as when the guard cannot see; a new one fails.
+        if (!m_speedActive) return read;
+        stopSpeed(true, false);
+        return Result::success();
+    }
     // Never tilt down past the limit by hand (further down is the camera's
-    // sleep gesture): check a fresh reading, with the same margin as the
-    // guard, and never tilt down blind.
-    bool atLimit = false, blind = false;
-    if (pitch > 0) {
-        double y = 0, p = 0;
-        if (!m_backend->readGimbal(y, p).ok) blind = true;
-        else if (p + pitch * m_timing.speedGuardMs / 1000.0 >= kPitchMax) atLimit = true;
-        if (blind || atLimit) pitch = 0.0;
+    // sleep gesture), with the same margin as the guard.
+    bool atLimit = false;
+    if (pitch > 0 && p + pitch * m_timing.speedGuardMs / 1000.0 >= kPitchMax) {
+        atLimit = true;
+        pitch = 0.0;
     }
     if (yaw == 0.0 && pitch == 0.0) {
         if (m_speedActive) stopSpeed(false, false);
         emit gimbalSpeedStopped(atLimit);
         return Result::success();
     }
-    Result r = m_backend->gimbalSpeed(yaw, pitch);
-    if (!r.ok) return r;
-    m_speedActive = true;
+    // An axis that stops moving stays where it is now.
+    if (yaw == 0.0 && (!m_speedActive || m_speedYaw != 0.0)) m_holdYaw = y;
+    if (pitch == 0.0 && (!m_speedActive || m_speedPitch != 0.0)) m_holdPitch = p;
+    m_speedYaw = yaw;
     m_speedPitch = pitch;
+    Result r = sendStep(y, p);
+    if (!r.ok) {
+        if (m_speedActive) stopSpeed(false, false);
+        return r;
+    }
+    m_speedActive = true;
     m_deadman->start(m_timing.speedDeadmanMs);
-    if (pitch > 0) m_guard->start(m_timing.speedGuardMs);
-    else m_guard->stop();
+    if (!m_guard->isActive()) m_guard->start(m_timing.speedGuardMs);
     return r;
+}
+
+// The camera goes to a target a short way ahead at the held speed and rests
+// there unless the next one arrives: if this process dies or this thread
+// stalls, the camera stops by itself within speedLookaheadMs.
+Result CameraController::sendStep(double yaw, double pitch)
+{
+    const double ahead = m_timing.speedLookaheadMs / 1000.0;
+    const double ty = m_speedYaw != 0.0 ? clampYaw(yaw + m_speedYaw * ahead) : m_holdYaw;
+    const double tp = m_speedPitch != 0.0 ? clampPitch(pitch + m_speedPitch * ahead) : m_holdPitch;
+    return m_backend->gimbalMoveTo(ty, tp, std::abs(m_speedYaw), std::abs(m_speedPitch));
 }
 
 void CameraController::stopSpeed(bool notify, bool atLimit)
@@ -271,19 +296,24 @@ void CameraController::stopSpeed(bool notify, bool atLimit)
 
 void CameraController::speedGuard()
 {
-    if (!m_speedActive || m_speedPitch <= 0) {
+    if (!m_speedActive) {
         m_guard->stop();
         return;
     }
     double yaw = 0, pitch = 0;
     if (!m_backend->readGimbal(yaw, pitch).ok) {
-        // Cannot see the tilt: do not go on tilting down blind.
+        // Cannot see where the camera is: no target to give it, and no
+        // tilting down blind.
         stopSpeed(true, false);
         return;
     }
     // Stop a little early: the gimbal moves on while the stop travels.
     const double margin = m_speedPitch * m_timing.speedGuardMs / 1000.0;
-    if (pitch + margin >= kPitchMax) stopSpeed(true, true);
+    if (m_speedPitch > 0 && pitch + margin >= kPitchMax) {
+        stopSpeed(true, true);
+        return;
+    }
+    if (!sendStep(yaw, pitch).ok) stopSpeed(true, false);
 }
 
 void CameraController::readExtras(CameraState &s, bool presets, bool boot)
