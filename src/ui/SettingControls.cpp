@@ -151,6 +151,10 @@ ControlPresentation controlPresentation(Control c)
     case Control::MirrorImage:
         p.note = QStringLiteral("Flips the picture call apps receive. The Mirror button at the top only flips this preview.");
         break;
+    case Control::TrackingSpeed:
+        p.note = QStringLiteral("Standard suits most uses. Headroom leaves more space above the head. Motion suits "
+                                "large, fast movement such as exercise.");
+        break;
     case Control::ZoneTracking: p.note = QStringLiteral("Tracking stays inside the edges below."); break;
     case Control::BootMode: p.note = QStringLiteral("What the camera does when it is plugged in or switched on."); break;
     case Control::VoiceZoomFactor: p.note = QStringLiteral("How far “Zoom in” goes."); break;

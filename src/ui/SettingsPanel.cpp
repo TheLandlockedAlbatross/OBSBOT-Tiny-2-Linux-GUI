@@ -394,7 +394,7 @@ SettingsPanel::SettingsPanel(CameraClient *client, Jogger *jogger, QWidget *pare
     top->setSpacing(8);
     m_tabs = new SegmentedControl(0, this);
     m_tabs->addOption(PicturePage, QStringLiteral("Picture"), QStringLiteral("Exposure, white balance, focus, colour"));
-    m_tabs->addOption(AiPage, QStringLiteral("AI"), QStringLiteral("Tracking speed, gestures, tracking zone, voice commands"));
+    m_tabs->addOption(AiPage, QStringLiteral("AI"), QStringLiteral("Tracking style, gestures, tracking zone, voice commands"));
     m_tabs->addOption(MovementPage, QStringLiteral("Movement"), QStringLiteral("Hold to move, camera presets, start position"));
     m_tabs->addOption(DevicePage, QStringLiteral("Device"), QStringLiteral("Power-on, sleep, microphone; stored in the camera"));
     connect(m_tabs, &SegmentedControl::activated, this, [this](int id) { setPage(Page(id)); });
@@ -522,8 +522,8 @@ QWidget *SettingsPanel::buildPage(Page p)
         m_pad = new JogPad(m_jogger, move);
         move->body()->addWidget(m_pad);
         move->body()->addWidget(hintLabel(QStringLiteral("Hold on the pad to move; further from the centre is faster. "
-                                                          "Letting go stops the camera. Held arrow keys and the arrow "
-                                                          "buttons under Aim do the same. Turns tracking off."),
+                                                          "Letting go stops the camera. Held arrow keys do the same. "
+                                                          "Turns tracking off."),
                                           move));
         auto *rev = new ControlRow(m_client, C::YawReverse, move);
         move->body()->addWidget(rev);

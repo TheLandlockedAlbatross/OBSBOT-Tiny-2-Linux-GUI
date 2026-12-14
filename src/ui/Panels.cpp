@@ -601,7 +601,9 @@ void ZoomCard::refresh()
         fnote = QStringLiteral("Did not change");
         fnoteError = true;
     } else if (s.connected && d.zoomKnown && shownFov == Fov::Unknown)
-        fnote = d.zoom > zoomForFov(Fov::Narrow65) ? QStringLiteral("Zoomed in past 65°") : QStringLiteral("Between two views");
+        fnote = d.zoom > zoomForFov(Fov::Narrow65)   ? QStringLiteral("Zoomed in past 65°")
+                : d.zoom > zoomForFov(Fov::Medium78) ? QStringLiteral("Between 78° and 65°")
+                                                     : QStringLiteral("Between 86° and 78°");
     else if (s.connected && d.zoomKnown && shownFov != Fov::Wide86)
         fnote = QStringLiteral("Reads as %1 zoom").arg(zoomText(zoomForFov(shownFov)));
     else if (s.connected && !d.zoomKnown && !s.fovReported)

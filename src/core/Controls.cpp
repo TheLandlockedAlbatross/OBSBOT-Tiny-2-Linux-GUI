@@ -99,7 +99,7 @@ std::array<ControlSpec, kControlCount> buildTable()
     put(toggle(C::FaceFocus, G::Image, S::SdkStatus, "face-focus", "Face focus", 1));
     put(toggle(C::MirrorImage, G::Image, S::SdkStatus, "mirror", "Mirror picture (in the camera)", 0));
 
-    put(choice(C::TrackingSpeed, G::Ai, S::SdkAiStatus, "tracking-speed", "Tracking speed",
+    put(choice(C::TrackingSpeed, G::Ai, S::SdkAiStatus, "tracking-speed", "Tracking style",
                {{trackspeed::Standard, QStringLiteral("Standard")},
                 {trackspeed::Headroom, QStringLiteral("Headroom")},
                 {trackspeed::Motion, QStringLiteral("Motion")}},

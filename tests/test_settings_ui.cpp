@@ -933,7 +933,9 @@ private slots:
         QTRY_COMPARE(z->fov()->current(), -1);
         QTRY_COMPARE(z->fovNote()->text(), QStringLiteral("Zoomed in past 65°"));
         r.client->setZoom(1.3);
-        QTRY_COMPARE(z->fovNote()->text(), QStringLiteral("Between two views"));
+        QTRY_COMPARE(z->fovNote()->text(), QStringLiteral("Between 78° and 65°"));
+        r.client->setZoom(1.1);
+        QTRY_COMPARE(z->fovNote()->text(), QStringLiteral("Between 86° and 78°"));
         // Zooming to where a view lands selects that view.
         r.client->setZoom(1.15);
         QTRY_COMPARE(z->fov()->current(), int(Fov::Medium78));

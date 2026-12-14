@@ -85,7 +85,7 @@ one action away in a tiled window manager.
   to current view, Reset; undoable).
 * Zoom & view: a field of view is a crop the camera reports as zoom, so the
   card shows "Reads as 1.45× zoom" under 65°, and after a later zoom it shows
-  "Zoomed in past 65°" or "Between two views" instead of a view the picture
+  "Zoomed in past 65°" or "Between 78° and 65°" instead of a view the picture
   no longer has.
 
 ## Colours
@@ -224,7 +224,7 @@ and restored on the real camera by `hw_smoke` or the probes.
 | Face exposure | SDK `cameraSetFaceAER` | on/off | y | ? | y |
 | Face focus | SDK `cameraSetFaceFocusR` | on/off | y | ? | partly: off held once, refused twice since |
 | Mirror (in the camera) | SDK `cameraSetImageFlipHorizonU` | on/off | y | ? | y |
-| Tracking speed | SDK `aiSetTrackingModeR` | standard / headroom / motion | y (AI status) | ? | y |
+| Tracking style (the SDK's vertical tracking mode) | SDK `aiSetTrackingModeR` | standard / headroom / motion | y (AI status) | ? | y |
 | Gestures: select, zoom, dynamic zoom, mirrored | SDK `aiSetGestureCtrlIndividualR` 0..3 | on/off | y | ? | y |
 | Gesture zoom factor | none for Tiny 2 | read only, 2.0x | y | - | read |
 | Hand side | none for Tiny 2 | read only | y | - | read |
