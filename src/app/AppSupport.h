@@ -13,8 +13,10 @@
 #include <memory>
 #include <optional>
 
+class QLocalServer;
 class QLockFile;
 class QSettings;
+class QWidget;
 class MainWindow;
 
 namespace obsbot::app {
@@ -48,6 +50,39 @@ std::unique_ptr<QSettings> openSettings(const Options &o, const QString &default
 
 // One instance per session for the real camera. Null if another one runs.
 std::unique_ptr<QLockFile> acquireInstanceLock(const QString &runtimeDir);
+
+// A second launch asks the running instance to show its window, through a
+// local socket next to the instance lock.
+class InstanceChannel : public QObject {
+    Q_OBJECT
+public:
+    explicit InstanceChannel(const QString &runtimeDir, QObject *parent = nullptr);
+    ~InstanceChannel() override;
+    // First instance: start listening (replaces a stale socket; the caller
+    // holds the instance lock). False if the socket cannot be created.
+    bool listen();
+    // Second instance: ask the running one to raise its window. True if it
+    // answered within the timeout.
+    bool notifyRunning(int timeoutMs = 1000) const;
+    QString path() const { return m_path; }
+signals:
+    void raiseRequested();
+
+private:
+    QString m_path;
+    QLocalServer *m_server = nullptr;
+};
+
+// Show a window that may be hidden or minimised, in front, with focus where
+// the window system allows it.
+void raiseWindow(QWidget &window);
+
+// Qt Multimedia's FFmpeg plugin loads every GPU video driver it can find
+// (CUDA, VA-API, VDPAU, EGL) as soon as the camera list is first read, about
+// 90 MB of resident memory, although the preview decodes the camera's MJPEG
+// on the CPU. Unless the user chose otherwise, tell it to use no hardware
+// devices. Call before QApplication.
+void preferSoftwareVideo();
 
 // --no-preview: start with the picture off without saving that as the choice.
 void startWithoutPreview(MainWindow &window, QSettings &settings);

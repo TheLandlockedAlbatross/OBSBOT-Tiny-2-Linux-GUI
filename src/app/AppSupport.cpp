@@ -5,8 +5,11 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QLockFile>
 #include <QSettings>
+#include <QWidget>
 
 namespace obsbot::app {
 
@@ -132,6 +135,65 @@ std::unique_ptr<QLockFile> acquireInstanceLock(const QString &runtimeDir)
     auto lock = std::make_unique<QLockFile>(QDir(dir).filePath(QStringLiteral("obsbot-client.lock")));
     if (!lock->tryLock(200)) return nullptr;
     return lock;
+}
+
+InstanceChannel::InstanceChannel(const QString &runtimeDir, QObject *parent)
+    : QObject(parent),
+      m_path(QDir(runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir).filePath(QStringLiteral("obsbot-client.sock")))
+{
+}
+
+InstanceChannel::~InstanceChannel()
+{
+    if (m_server) m_server->close();  // removes the socket file
+}
+
+bool InstanceChannel::listen()
+{
+    if (m_server) return m_server->isListening();
+    m_server = new QLocalServer(this);
+    m_server->setSocketOptions(QLocalServer::UserAccessOption);
+    QLocalServer::removeServer(m_path);  // left over from a crash
+    if (!m_server->listen(m_path)) return false;
+    connect(m_server, &QLocalServer::newConnection, this, [this]() {
+        while (QLocalSocket *c = m_server->nextPendingConnection()) {
+            connect(c, &QLocalSocket::readyRead, c, [this, c]() {
+                if (c->readAll().contains("raise")) {
+                    c->write("ok\n");
+                    c->flush();
+                    emit raiseRequested();
+                }
+                c->disconnectFromServer();
+            });
+            connect(c, &QLocalSocket::disconnected, c, &QObject::deleteLater);
+        }
+    });
+    return true;
+}
+
+bool InstanceChannel::notifyRunning(int timeoutMs) const
+{
+    QLocalSocket s;
+    s.connectToServer(m_path);
+    if (!s.waitForConnected(timeoutMs)) return false;
+    s.write("raise\n");
+    if (!s.waitForBytesWritten(timeoutMs)) return false;
+    return s.waitForReadyRead(timeoutMs) && s.readAll().startsWith("ok");
+}
+
+void raiseWindow(QWidget &window)
+{
+    if (window.isMinimized()) window.setWindowState(window.windowState() & ~Qt::WindowMinimized);
+    window.show();
+    window.raise();
+    window.activateWindow();
+}
+
+void preferSoftwareVideo()
+{
+    // "," is a list with no device types; an empty value counts as unset.
+    for (const char *var : {"QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"})
+        if (!qEnvironmentVariableIsSet(var)) qputenv(var, ",");
 }
 
 void startWithoutPreview(MainWindow &window, QSettings &settings)

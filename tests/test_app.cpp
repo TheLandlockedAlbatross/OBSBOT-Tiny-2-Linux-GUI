@@ -12,6 +12,8 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
+#include <atomic>
+#include <thread>
 
 using namespace obsbot;
 using namespace obsbot::app;
@@ -152,6 +154,58 @@ private slots:
         settings.remove("preview/on");
         startWithoutPreview(window, settings);
         QVERIFY(!settings.contains("preview/on"));
+    }
+
+    void secondLaunchRaisesTheFirst()
+    {
+        QTemporaryDir dir;
+        InstanceChannel first(dir.path());
+        QVERIFY(first.path().startsWith(dir.path()));
+        // Nobody listening yet: the second launch learns that quickly.
+        QVERIFY(!InstanceChannel(dir.path()).notifyRunning(200));
+        // A socket file left by a crash does not stop the next instance.
+        QFile stale(first.path());
+        QVERIFY(stale.open(QIODevice::WriteOnly));
+        stale.close();
+        QVERIFY(first.listen());
+        QVERIFY(first.listen());  // twice is harmless
+        QSignalSpy raised(&first, &InstanceChannel::raiseRequested);
+        // The second instance blocks on its socket, so it runs on its own thread
+        // while this one serves the first instance's event loop.
+        std::atomic<int> answer{-1};
+        std::thread second([&] { answer = InstanceChannel(dir.path()).notifyRunning(2000) ? 1 : 0; });
+        QTRY_VERIFY(answer != -1);
+        second.join();
+        QCOMPARE(answer.load(), 1);
+        QCOMPARE(raised.size(), 1);
+    }
+
+    void raisingShowsAHiddenOrMinimisedWindow()
+    {
+        // The offscreen platform says it cannot raise; real ones can.
+        QTest::ignoreMessage(QtWarningMsg, "This plugin does not support raise()");
+        QTest::ignoreMessage(QtWarningMsg, "This plugin does not support raise()");
+        QWidget w;
+        raiseWindow(w);
+        QVERIFY(w.isVisible());
+        w.showMinimized();
+        raiseWindow(w);
+        QVERIFY(!(w.windowState() & Qt::WindowMinimized));
+        QVERIFY(w.isVisible());
+    }
+
+    void softwareVideoUnlessTheUserChose()
+    {
+        const QByteArray dec = "QT_FFMPEG_DECODING_HW_DEVICE_TYPES", enc = "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES";
+        const QByteArray oldDec = qgetenv(dec), oldEnc = qgetenv(enc);
+        const bool hadDec = qEnvironmentVariableIsSet(dec), hadEnc = qEnvironmentVariableIsSet(enc);
+        qunsetenv(dec);
+        qputenv(enc, "vaapi");
+        preferSoftwareVideo();
+        QCOMPARE(qgetenv(dec), QByteArray(","));
+        QCOMPARE(qgetenv(enc), QByteArray("vaapi"));  // the user's choice stands
+        hadDec ? void(qputenv(dec, oldDec)) : void(qunsetenv(dec));
+        hadEnc ? void(qputenv(enc, oldEnc)) : void(qunsetenv(enc));
     }
 
     void stallWatcherSeesABlockedThread()

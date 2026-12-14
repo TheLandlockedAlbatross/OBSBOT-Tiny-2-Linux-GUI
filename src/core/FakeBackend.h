@@ -40,6 +40,9 @@ public:
     void setCaps(Control c, const ControlCaps &caps);
     // The camera accepts the setting but keeps its value (a refusal).
     void ignoreControl(Control c, bool ignore = true);
+    // The same for a whole kind of call: "setZoom", "aim", "setFov",
+    // "setAwake", "setAutoZoom", "storePreset", "setBootPosition".
+    void ignoreCalls(const QString &name, bool ignore = true);
     // Change a setting behind the app's back (e.g. by gesture or voice).
     void setControlTruth(Control c, int value);
     double yawSpeed() const;                   // current speed move, deg/s
@@ -97,6 +100,7 @@ private:
     QStringList m_calls;
     ControlCapsArray m_caps;
     ControlSet m_ignored;
+    QStringList m_ignoredCalls;
     double m_yawSpeed = 0.0, m_pitchSpeed = 0.0;
     qint64 m_speedSince = 0;
     QList<CameraPreset> m_presets;

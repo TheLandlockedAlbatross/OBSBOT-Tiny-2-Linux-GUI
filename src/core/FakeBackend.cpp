@@ -48,6 +48,13 @@ void FakeBackend::ignoreControl(Control c, bool ignore)
     m_ignored.set(size_t(c), ignore);
 }
 
+void FakeBackend::ignoreCalls(const QString &name, bool ignore)
+{
+    QMutexLocker l(&m_mutex);
+    m_ignoredCalls.removeAll(name);
+    if (ignore) m_ignoredCalls << name;
+}
+
 void FakeBackend::setControlTruth(Control c, int value)
 {
     QMutexLocker l(&m_mutex);
@@ -271,7 +278,7 @@ Result FakeBackend::setZoom(double zoom)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setZoom:%1").arg(zoom, 0, 'f', 2), true);
-    if (r.ok) {
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("setZoom"))) {
         m_truth.zoom = clampZoom(zoom);
         if (m_opts.fovIsCrop) m_truth.fov = fovForZoom(m_truth.zoom);
     }
@@ -283,7 +290,7 @@ Result FakeBackend::setAutoZoom(bool on)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setAutoZoom:%1").arg(on), true);
-    if (r.ok) m_truth.autoZoom = on;
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("setAutoZoom"))) m_truth.autoZoom = on;
     return r;
 }
 
@@ -292,7 +299,7 @@ Result FakeBackend::setFov(Fov fov)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setFov:%1").arg(fovLabel(fov)), true);
-    if (r.ok) {
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("setFov"))) {
         m_truth.fov = fov;
         if (m_opts.fovIsCrop) m_truth.zoom = zoomForFov(fov);
     }
@@ -304,7 +311,7 @@ Result FakeBackend::aim(double yaw, double pitch)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("aim:%1,%2").arg(yaw, 0, 'f', 1).arg(pitch, 0, 'f', 1), true);
-    if (r.ok) {
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("aim"))) {
         m_truth.yaw = clampYaw(yaw);
         m_truth.pitch = clampPitch(pitch);
     }
@@ -328,7 +335,7 @@ Result FakeBackend::setAwake(bool awake)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setAwake:%1").arg(awake), false);
-    if (r.ok) m_truth.run = awake ? RunState::Awake : RunState::Asleep;
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("setAwake"))) m_truth.run = awake ? RunState::Awake : RunState::Asleep;
     return r;
 }
 
@@ -402,6 +409,7 @@ Result FakeBackend::storeCameraPreset(const CameraPreset &p)
     Result r = setterPrologue(QStringLiteral("storePreset:%1:%2").arg(p.id).arg(p.name), false);
     if (!r.ok) return r;
     if (p.id < 0 || p.id >= kCameraPresetSlots) return Result::failure(-2, QStringLiteral("bad slot"));
+    if (m_ignoredCalls.contains(QLatin1String("storePreset"))) return r;
     for (auto &e : m_presets) {
         if (e.id == p.id) {
             e = p;
@@ -465,7 +473,7 @@ Result FakeBackend::setBootPosition(const GimbalPosition &p)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setBootPosition:%1,%2,%3").arg(p.yaw, 0, 'f', 1).arg(p.pitch, 0, 'f', 1).arg(p.zoom, 0, 'f', 2), false);
-    if (r.ok) m_truth.bootPosition = p;
+    if (r.ok && !m_ignoredCalls.contains(QLatin1String("setBootPosition"))) m_truth.bootPosition = p;
     return r;
 }
 

@@ -33,6 +33,7 @@ void onSignal(int) { g_quitRequested = true; }
 
 int main(int argc, char **argv)
 {
+    app::preferSoftwareVideo();  // before Qt Multimedia loads (see AppSupport.h)
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("obsbot-client"));
     QApplication::setOrganizationName(QStringLiteral("obsbot-client"));
@@ -58,9 +59,16 @@ int main(int argc, char **argv)
     // One instance per desktop session for the real camera: two would fight
     // over the video stream and the camera.
     std::unique_ptr<QLockFile> lock;
+    const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    app::InstanceChannel channel(runtimeDir);
     if (!opt.fake) {
-        lock = app::acquireInstanceLock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+        lock = app::acquireInstanceLock(runtimeDir);
         if (!lock) {
+            // The running instance shows its window; nothing else to do.
+            if (opt.screenshot.isEmpty() && channel.notifyRunning()) {
+                std::fprintf(stderr, "obsbot-client: already running; raised its window\n");
+                return 0;
+            }
             std::fprintf(stderr, "obsbot-client: already running\n");
             // Started from a launcher there is no terminal to read that line.
             if (opt.screenshot.isEmpty())
@@ -68,6 +76,7 @@ int main(int argc, char **argv)
                                          QStringLiteral("OBSBOT is already open. Look for its window."));
             return 1;
         }
+        channel.listen();
     }
 
     auto settings = app::openSettings(opt, QSettings().fileName(), QDir::tempPath());
@@ -104,6 +113,7 @@ int main(int argc, char **argv)
     if (opt.noPreview) app::startWithoutPreview(window, *settings);
     if (opt.size.isValid()) window.resize(opt.size);
     new PreviewWindowWatcher(preview.get(), &window);  // owned by the window
+    QObject::connect(&channel, &app::InstanceChannel::raiseRequested, &window, [&window]() { app::raiseWindow(window); });
     window.show();   // the window is up before the camera is found
     client.start();
 

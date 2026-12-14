@@ -1,0 +1,647 @@
+// Phase 2 features through the worker and the client, against the fake
+// camera: settings (pending / confirmed / refused), capability flags, gimbal
+// speed with its dead-man stop and tilt limit, the camera's own presets and
+// boot position, per-field failure signals, and the FOV-as-zoom model.
+#include "CameraClient.h"
+#include "FakeBackend.h"
+
+#include <QSignalSpy>
+#include <QtTest>
+
+using namespace obsbot;
+
+class TestFeatures : public QObject {
+    Q_OBJECT
+
+    struct Rig {
+        FakeBackend *fake;
+        std::unique_ptr<CameraClient> client;
+        explicit Rig(FakeBackend::Options o = {}, int holdMs = 1500, CameraController::Timing t = timing())
+        {
+            auto b = std::make_unique<FakeBackend>(o);
+            fake = b.get();
+            client = std::make_unique<CameraClient>(std::move(b));
+            client->setControllerTiming(t);
+            client->setHoldTimeoutMs(holdMs);
+        }
+        static CameraController::Timing timing()
+        {
+            CameraController::Timing t;
+            t.connectedPollMs = 25;
+            t.searchPollMs = 25;
+            t.afterCommandMs = 5;
+            t.failuresBeforeLost = 1000;
+            t.settingsEveryPolls = 4;
+            t.speedDeadmanMs = 200;
+            t.speedGuardMs = 20;
+            return t;
+        }
+        void startConnected()
+        {
+            client->start();
+            QTRY_VERIFY(client->isConnected());
+            QTRY_VERIFY(client->cameraPresetsKnown());
+        }
+    };
+
+    static QList<FailureKind> kinds(const QSignalSpy &spy, int arg = 1)
+    {
+        QList<FailureKind> out;
+        for (const auto &e : spy) out << e.at(arg).value<FailureKind>();
+        return out;
+    }
+
+private slots:
+    void init() { QTest::failOnWarning(); }
+
+    // ---- connecting ----
+    void connectReadsEverythingAndWritesNothing()
+    {
+        Rig r;
+        r.fake->setControlTruth(Control::Brightness, 61);
+        r.fake->setControlTruth(Control::ZoneYawMin, -90);
+        CameraState t = r.fake->truth();
+        t.bootPosition = GimbalPosition{45, 0, 1.4};
+        r.fake->setTruth(t);
+        r.startConnected();
+        const CameraState &s = r.client->deviceState();
+        QCOMPARE(s.controls[size_t(Control::Brightness)], std::optional<int>(61));
+        QCOMPARE(s.controls[size_t(Control::ZoneYawMin)], std::optional<int>(-90));  // a slow one, read once
+        QCOMPARE(s.controls[size_t(Control::Hdr)], std::optional<int>(0));
+        QCOMPARE(s.bootPosition, std::optional<GimbalPosition>(GimbalPosition{45, 0, 1.4}));
+        QVERIFY(r.client->isSupported(Control::Brightness));
+        QVERIFY(r.client->isWritable(Control::Brightness));
+        QVERIFY(r.client->isSupported(Control::LedLevel));
+        QVERIFY(!r.client->isWritable(Control::LedLevel));
+        QCOMPARE(r.client->deviceState().info.name, QStringLiteral("OBSBOT_FAKE00000000001"));
+        QTest::qWait(300);  // many polls, settings polls included
+        QCOMPARE(r.fake->setterCallCount(), 0);
+    }
+
+    void disconnectedMeansNoCapabilities()
+    {
+        FakeBackend::Options o;
+        o.plugged = false;
+        Rig r(o);
+        r.client->start();
+        QTest::qWait(100);
+        QVERIFY(!r.client->isSupported(Control::Brightness));
+        QVERIFY(!r.client->canSetControl(Control::Brightness));
+        QCOMPARE(r.client->controlValue(Control::Brightness), std::nullopt);
+        QCOMPARE(r.client->controlValue(Control::Count), std::nullopt);
+        QCOMPARE(r.client->deviceControlValue(Control(-3)), std::nullopt);
+        QVERIFY(!r.client->isPending(Control::Count));
+        QVERIFY(!r.client->controlCaps(Control::Count).supported);
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        r.client->setControl(Control::Brightness, 10);
+        QCOMPARE(kinds(failed), QList<FailureKind>{FailureKind::NotReady});
+        QCOMPARE(r.fake->setterCallCount(), 0);
+    }
+
+    void changesBehindTheAppsBackShowUp()
+    {
+        Rig r;
+        r.startConnected();
+        r.fake->setControlTruth(Control::Saturation, 70);  // V4L2: settings poll
+        r.fake->setControlTruth(Control::VoiceSleep, 0);   // status block: every poll
+        r.fake->setControlTruth(Control::GestureZoom, 0);  // AI status: settings poll
+        QTRY_COMPARE(r.client->controlValue(Control::Saturation), std::optional<int>(70));
+        QTRY_COMPARE(r.client->controlValue(Control::VoiceSleep), std::optional<int>(0));
+        QTRY_COMPARE(r.client->controlValue(Control::GestureZoom), std::optional<int>(0));
+        QCOMPARE(r.fake->setterCallCount(), 0);
+    }
+
+    // ---- setting a value ----
+    void settingIsPendingThenConfirmed()
+    {
+        FakeBackend::Options o;
+        o.latencyMs = 60;
+        Rig r(o);
+        r.startConnected();
+        QSignalSpy confirmed(r.client.get(), &CameraClient::controlConfirmed);
+        r.client->setControl(Control::WhiteBalanceAuto, 0);
+        QCOMPARE(r.client->controlValue(Control::WhiteBalanceAuto), std::optional<int>(0));  // shown at once
+        QVERIFY(r.client->isPending(Control::WhiteBalanceAuto));
+        QCOMPARE(r.client->deviceControlValue(Control::WhiteBalanceAuto), std::optional<int>(1));
+        QTRY_VERIFY(!r.client->isPending(Control::WhiteBalanceAuto));
+        QCOMPARE(r.client->deviceControlValue(Control::WhiteBalanceAuto), std::optional<int>(0));
+        QCOMPARE(confirmed.size(), 1);
+        QCOMPARE(confirmed.first().at(0).value<Control>(), Control::WhiteBalanceAuto);
+        QCOMPARE(confirmed.first().at(1).toInt(), 0);
+        // Now the temperature takes effect; values are snapped to the camera's step.
+        QVERIFY(r.client->controlTakesEffect(Control::WhiteBalanceTemperature));
+        r.client->setControl(Control::WhiteBalanceTemperature, 3456);
+        QCOMPARE(r.client->controlValue(Control::WhiteBalanceTemperature), std::optional<int>(3500));
+        QTRY_COMPARE(r.client->deviceControlValue(Control::WhiteBalanceTemperature), std::optional<int>(3500));
+        QVERIFY(r.fake->calls().contains(QStringLiteral("setControl:white-balance-temperature=3500")));
+    }
+
+    void dragIsCoalescedPerControl()
+    {
+        FakeBackend::Options o;
+        o.latencyMs = 50;
+        Rig r(o);
+        r.startConnected();
+        r.fake->clearCalls();
+        for (int v = 0; v <= 100; v += 2) {
+            r.client->setControl(Control::Brightness, v);
+            r.client->setControl(Control::Contrast, 100 - v);  // a separate channel: neither starves
+            QTest::qWait(2);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!r.client->isPending(Control::Brightness) && !r.client->isPending(Control::Contrast), 5000);
+        const QStringList calls = r.fake->calls();
+        QVERIFY2(calls.size() <= 10, qPrintable(calls.join(' ')));
+        QCOMPARE(r.client->deviceControlValue(Control::Brightness), std::optional<int>(100));
+        QCOMPARE(r.client->deviceControlValue(Control::Contrast), std::optional<int>(0));
+        QVERIFY(r.client->replacedCommandCount() > 60);
+    }
+
+    void refusedSettingIsReportedAndReverts()
+    {
+        Rig r(FakeBackend::Options{}, 300);
+        r.startConnected();
+        r.fake->ignoreControl(Control::Hdr);
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.client->setControl(Control::Hdr, 1);
+        QCOMPARE(r.client->controlValue(Control::Hdr), std::optional<int>(1));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(0).value<Control>(), Control::Hdr);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
+        QVERIFY(failed.first().at(2).toString().contains("hdr at Off"));
+        QVERIFY(!msgs.isEmpty() && msgs.last().at(1).toBool());
+        QCOMPARE(r.client->controlValue(Control::Hdr), std::optional<int>(0));  // back to the camera's
+        QVERIFY(!r.client->isPending(Control::Hdr));
+    }
+
+    void failedSettingIsAnError()
+    {
+        Rig r;
+        r.startConnected();
+        r.fake->failNextCalls(1, -4);
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        r.client->setControl(Control::Sharpness, 80);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Error);
+        QVERIFY(failed.first().at(2).toString().contains("sharpness"));
+        QVERIFY(failed.first().at(2).toString().contains("busy"));
+        QCOMPARE(r.client->controlValue(Control::Sharpness), std::optional<int>(50));
+    }
+
+    void unsupportedSettingsAreNotSent()
+    {
+        Rig r;
+        ControlCaps none;  // this camera has no hue
+        r.fake->setCaps(Control::Hue, none);
+        r.startConnected();
+        QVERIFY(!r.client->isSupported(Control::Hue));
+        QCOMPARE(r.client->controlValue(Control::Hue), std::nullopt);
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        r.client->setControl(Control::Hue, 10);
+        r.client->setControl(Control::LedLevel, 1);  // read only on a Tiny 2
+        QCOMPARE(kinds(failed), (QList<FailureKind>{FailureKind::Unsupported, FailureKind::Unsupported}));
+        QVERIFY(failed.at(0).at(2).toString().contains("does not have hue"));
+        QVERIFY(failed.at(1).at(2).toString().contains("can only be read"));
+        QVERIFY(!r.client->isPending(Control::Hue));
+        QCOMPARE(r.fake->setterCallCount(), 0);
+        // Invalid choices are refused before anything is sent.
+        r.client->setControl(Control::ExposureMode, 2);
+        QCOMPARE(kinds(failed).last(), FailureKind::Refused);
+        QCOMPARE(r.fake->setterCallCount(), 0);
+    }
+
+    void workerRefusesWhatTheCameraLacks()
+    {
+        // The worker checks too (the client's view may be stale).
+        auto b = std::make_unique<FakeBackend>();
+        FakeBackend *fake = b.get();
+        CameraController ctl(std::move(b));
+        QSignalSpy done(&ctl, &CameraController::commandFinished);
+        ctl.start();
+        fake->setCaps(Control::Gain, ControlCaps{});
+        Command c;
+        c.kind = Command::SetControl;
+        c.id = 1;
+        c.control = Control::LedLevel;
+        c.intValue = 1;
+        ctl.execute(c);
+        QCOMPARE(done.last().at(1).toBool(), false);
+        QCOMPARE(done.last().at(3).toInt(), kUnsupportedCode);
+        QVERIFY(done.last().at(2).toString().contains("does not support"));
+        c.control = Control::Count;
+        ctl.execute(c);
+        QCOMPARE(done.last().at(3).toInt(), kUnsupportedCode);
+        c.control = Control::ExposureMode;
+        c.intValue = 2;  // not a choice
+        ctl.execute(c);
+        QCOMPARE(done.last().at(1).toBool(), false);
+        QCOMPARE(done.last().at(3).toInt(), -5);
+        QCOMPARE(fake->setterCallCount(), 0);
+        ctl.stop();
+    }
+
+    void inactiveSettingsAreExplained()
+    {
+        Rig r;
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        QVERIFY(!r.client->controlTakesEffect(Control::FocusPosition));  // autofocus is on
+        r.client->setControl(Control::FocusPosition, 40);
+        r.client->setControl(Control::Gain, 10);  // automatic exposure
+        QCOMPARE(kinds(failed), (QList<FailureKind>{FailureKind::Inactive, FailureKind::Inactive}));
+        QVERIFY(failed.at(0).at(2).toString().contains("autofocus"));
+        QVERIFY(failed.at(1).at(2).toString().contains("automatic exposure"));
+        QCOMPARE(r.fake->setterCallCount(), 0);
+        r.client->setControl(Control::ExposureMode, exposure::Manual);
+        QTRY_VERIFY(r.client->controlTakesEffect(Control::Gain));
+        r.client->setControl(Control::Gain, 10);
+        QTRY_COMPARE(r.client->deviceControlValue(Control::Gain), std::optional<int>(10));
+    }
+
+    void settingsWorkWhileAsleep()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.run = RunState::Asleep;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QVERIFY(!r.client->canControl());
+        QVERIFY(r.client->canSetControl(Control::AutoSleep));
+        r.client->setControl(Control::AutoSleep, 600);
+        QTRY_COMPARE(r.client->deviceControlValue(Control::AutoSleep), std::optional<int>(600));
+        r.client->setControl(Control::BootMode, int(TrackMode::Group));
+        QTRY_COMPARE(r.client->deviceControlValue(Control::BootMode), std::optional<int>(int(TrackMode::Group)));
+    }
+
+    // ---- not answering (phase 1 leftover) ----
+    void notAnsweringMeansNoControlAndNothingQueued()
+    {
+        FakeBackend::Options o;
+        Rig r(o);
+        r.client->setStuckTimeoutMs(150);
+        r.startConnected();
+        QVERIFY(r.client->canControl());
+        r.fake->setLatency(1200);
+        r.client->setZoom(2.0);  // the worker is now stuck in this call
+        QTRY_VERIFY(!r.client->isResponding());
+        QVERIFY(!r.client->canControl());
+        QVERIFY(!r.client->canSetControl(Control::Brightness));
+        r.fake->clearCalls();
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        QSignalSpy failed(r.client.get(), &CameraClient::controlFailed);
+        r.client->aim(30, 0);
+        r.client->setControl(Control::Brightness, 70);
+        r.client->setGimbalSpeed(20, 0);
+        QVERIFY(!r.client->isGimbalMoving());
+        QCOMPARE(kinds(failed), QList<FailureKind>{FailureKind::NotReady});
+        QVERIFY(msgs.size() >= 2);
+        QVERIFY(msgs.first().at(0).toString().contains("not answering"));
+        r.fake->setLatency(0);
+        QTRY_VERIFY(r.client->isResponding());
+        QTest::qWait(150);
+        // Nothing that was asked while it hung reaches the camera afterwards.
+        for (const QString &c : r.fake->calls()) QVERIFY2(!c.startsWith("aim") && !c.startsWith("setControl"), qPrintable(c));
+    }
+
+    // ---- per-field failure signals ----
+    void fieldFailuresAreSignalled()
+    {
+        FakeBackend::Options o;
+        o.reportsFov = true;  // as the Tiny 2 does: a FOV refusal is visible
+        Rig r(o, 300);
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;  // so an aim is one field, not aim plus tracking
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.fake->ignoreCalls(QStringLiteral("setZoom"));
+        r.client->setZoom(3.0);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.at(0).at(0).value<CameraClient::Field>(), CameraClient::FieldZoom);
+        QCOMPARE(failed.at(0).at(1).value<FailureKind>(), FailureKind::Refused);
+        QCOMPARE(failed.at(0).at(2).toString(), QStringLiteral("The camera did not change zoom."));
+
+        r.fake->failNextCalls(1, -3);
+        r.client->aim(20, 5);
+        QTRY_COMPARE(failed.size(), 2);
+        QCOMPARE(failed.at(1).at(0).value<CameraClient::Field>(), CameraClient::FieldAim);
+        QCOMPARE(failed.at(1).at(1).value<FailureKind>(), FailureKind::Error);
+        QVERIFY(failed.at(1).at(2).toString().startsWith("The camera did not move."));
+
+        r.fake->ignoreCalls(QStringLiteral("aim"));
+        r.client->aim(-20, 5);
+        QTRY_COMPARE(failed.size(), 3);
+        QCOMPARE(failed.at(2).at(1).value<FailureKind>(), FailureKind::Refused);
+        QVERIFY(failed.at(2).at(2).toString().contains("did not move"));
+
+        r.fake->ignoreCalls(QStringLiteral("setAwake"));
+        r.client->setAwake(false);
+        QTRY_COMPARE(failed.size(), 4);
+        QCOMPARE(failed.at(3).at(0).value<CameraClient::Field>(), CameraClient::FieldRun);
+        QCOMPARE(failed.at(3).at(2).toString(), QStringLiteral("The camera did not go to sleep."));
+
+        r.fake->ignoreCalls(QStringLiteral("setFov"));
+        r.client->setFov(Fov::Narrow65);
+        QTRY_COMPARE(failed.size(), 5);
+        // The zoom that goes with a FOV change has no refusal of its own.
+        QCOMPARE(failed.at(4).at(0).value<CameraClient::Field>(), CameraClient::FieldFov);
+        QTest::qWait(400);
+        QCOMPARE(failed.size(), 5);
+    }
+
+    void refusedTrackingIsAFieldFailureToo()
+    {
+        FakeBackend::Options o;
+        o.personInView = false;
+        Rig r(o, 300);
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.client->setTrackMode(TrackMode::CloseUp);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(0).value<CameraClient::Field>(), CameraClient::FieldMode);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
+        QVERIFY(failed.first().at(2).toString().contains("needs to see a person"));
+    }
+
+    // ---- FOV is a crop the camera reports as zoom ----
+    void fovChangesTheReportedZoom()
+    {
+        FakeBackend::Options o;
+        o.reportsFov = true;  // the Tiny 2 reports 86/78/65, or "none" after a zoom of one's own
+        Rig r(o);
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.client->setZoom(1.0);
+        QTRY_COMPARE(r.client->deviceState().zoom, 1.0);
+        r.client->setFov(Fov::Narrow65);
+        // Shown at once, consistently: 65° and the zoom it reads as.
+        QCOMPARE(r.client->state().fov, Fov::Narrow65);
+        QVERIFY(std::abs(r.client->state().zoom - 1.45) < 1e-9);
+        QVERIFY(r.client->isPending(CameraClient::FieldZoom));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldZoom) && !r.client->isPending(CameraClient::FieldFov));
+        QVERIFY(std::abs(r.client->deviceState().zoom - 1.45) < 1e-9);
+        QCOMPARE(r.client->deviceState().fov, Fov::Narrow65);
+        // A zoom of one's own means no field of view preset is in effect.
+        r.client->setZoom(2.0);
+        QTRY_COMPARE(r.client->deviceState().fov, Fov::Unknown);
+        QVERIFY(failed.isEmpty());
+    }
+
+    // ---- gimbal speed ----
+    void speedMoveRunsWhileRenewedAndStops()
+    {
+        Rig r;
+        r.startConnected();
+        r.client->setTrackMode(TrackMode::Off);
+        QTRY_COMPARE(r.client->deviceState().mode, TrackMode::Off);
+        const double yaw0 = r.client->deviceState().yaw;
+        QSignalSpy stopped(r.client.get(), &CameraClient::gimbalSpeedStopped);
+        r.client->setSpeedRenewMs(60);
+        r.client->setGimbalSpeed(40, 0);
+        QVERIFY(r.client->isGimbalMoving());
+        QTRY_COMPARE(r.fake->yawSpeed(), 40.0);
+        QTest::qWait(500);  // well past the 200 ms dead-man time: renewals keep it going
+        QCOMPARE(r.fake->yawSpeed(), 40.0);
+        QVERIFY(stopped.isEmpty());
+        QTRY_VERIFY(r.client->deviceState().yaw > yaw0 + 10);
+        r.client->stopGimbal();
+        QVERIFY(!r.client->isGimbalMoving());
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
+        QVERIFY(r.fake->calls().contains(QStringLiteral("gimbalStop")));
+        QVERIFY(stopped.isEmpty());
+        // Speed 0 is a stop; stopping when nothing moves sends nothing.
+        r.fake->clearCalls();
+        r.client->stopGimbal();
+        r.client->setGimbalSpeed(0, 0);
+        QTest::qWait(50);
+        QCOMPARE(r.fake->setterCallCount(), 0);
+    }
+
+    void deadManStopsTheCameraWhenRenewalsStop()
+    {
+        Rig r;
+        r.startConnected();
+        r.client->setTrackMode(TrackMode::Off);
+        QTRY_COMPARE(r.client->deviceState().mode, TrackMode::Off);
+        QSignalSpy stopped(r.client.get(), &CameraClient::gimbalSpeedStopped);
+        r.client->setSpeedRenewMs(100000);  // the UI "hangs": no renewals
+        r.client->setGimbalSpeed(-30, -10);
+        QTRY_COMPARE(r.fake->yawSpeed(), -30.0);
+        QTRY_COMPARE_WITH_TIMEOUT(r.fake->yawSpeed(), 0.0, 1000);
+        QTRY_COMPARE(stopped.size(), 1);
+        QCOMPARE(stopped.first().at(0).toBool(), false);
+    }
+
+    void tiltingDownStopsAtTheLimit()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.pitch = 40;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QSignalSpy stopped(r.client.get(), &CameraClient::gimbalSpeedStopped);
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.client->setSpeedRenewMs(50);
+        r.client->setGimbalSpeed(0, 50);
+        QTRY_COMPARE(stopped.size(), 1);
+        QCOMPARE(stopped.first().at(0).toBool(), true);
+        QVERIFY(!r.client->isGimbalMoving());
+        QCOMPARE(r.fake->pitchSpeed(), 0.0);
+        QVERIFY2(r.fake->truth().pitch <= kPitchMax + 2.0, qPrintable(QString::number(r.fake->truth().pitch)));
+        QVERIFY(msgs.last().at(0).toString().contains("sleep gesture"));
+        // Already at the limit: further down does not move at all; up does.
+        t = r.fake->truth();
+        t.pitch = kPitchMax;
+        r.fake->setTruth(t);
+        QTRY_COMPARE(r.client->deviceState().pitch, kPitchMax);
+        r.client->setGimbalSpeed(0, 20);
+        QTRY_COMPARE(stopped.size(), 2);
+        QCOMPARE(r.fake->pitchSpeed(), 0.0);
+        QCOMPARE(r.fake->truth().pitch, kPitchMax);
+        r.client->setGimbalSpeed(0, -20);
+        QTRY_COMPARE(r.fake->pitchSpeed(), -20.0);
+        r.client->stopGimbal();
+        QTRY_COMPARE(r.fake->pitchSpeed(), 0.0);
+    }
+
+    void speedWhileTrackingTurnsTrackingOffFirst()
+    {
+        Rig r;
+        r.startConnected();
+        QVERIFY(isTracking(r.client->state().mode));
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.client->setGimbalSpeed(10, 0);
+        QCOMPARE(r.client->state().mode, TrackMode::Off);
+        QVERIFY(msgs.last().at(0).toString().contains("Tracking is off"));
+        QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
+        const QStringList calls = r.fake->calls();
+        QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < calls.indexOf(QStringLiteral("gimbalSpeed:10.0,0.0")));
+        r.client->stopGimbal();
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
+    }
+
+    void aimTakesOverFromSpeedAndFailureStopsRenewals()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        r.fake->setTruth(t);
+        r.startConnected();
+        r.client->setGimbalSpeed(20, 0);
+        QTRY_COMPARE(r.fake->yawSpeed(), 20.0);
+        r.client->aim(0, 0);
+        QVERIFY(!r.client->isGimbalMoving());
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);  // the worker stops the move before aiming
+        QTRY_VERIFY(std::abs(r.client->deviceState().yaw) < 1.5);
+        // A failing speed request ends the renewals and says why.
+        QSignalSpy msgs(r.client.get(), &CameraClient::message);
+        r.fake->failNextCalls(1, -3);
+        r.client->setGimbalSpeed(20, 0);
+        QTRY_VERIFY(!r.client->isGimbalMoving());
+        QVERIFY(msgs.last().at(0).toString().contains("did not move"));
+    }
+
+    // ---- the camera's own presets ----
+    void cameraPresetsRoundTrip()
+    {
+        Rig r;
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.yaw = 30;
+        t.pitch = -5;
+        t.zoom = 2.0;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QVERIFY(r.client->cameraPresets().isEmpty());
+        QCOMPARE(r.client->freeCameraPresetSlot(), 0);
+        r.client->saveCameraPreset(0, QStringLiteral("  Desk  "));
+        // Pending: shown at once.
+        QCOMPARE(r.client->cameraPresets().size(), 1);
+        QVERIFY(r.client->isPending(CameraClient::FieldPresets));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->deviceState().cameraPresets->size(), 1);
+        const CameraPreset p = r.client->cameraPresets().first();
+        QCOMPARE(p.id, 0);
+        QCOMPARE(p.name, QStringLiteral("Desk"));
+        QCOMPARE(p.position, (GimbalPosition{30, -5, 2.0}));
+        QCOMPARE(r.client->freeCameraPresetSlot(), 1);
+        r.client->saveCameraPreset(2, QStringLiteral("Door"));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->freeCameraPresetSlot(), 1);
+        r.client->saveCameraPreset(1, QStringLiteral("Board"));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->freeCameraPresetSlot(), -1);
+        r.client->renameCameraPreset(2, QStringLiteral("Window"));
+        QCOMPARE(r.client->cameraPresets().at(2).name, QStringLiteral("Window"));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->deviceState().cameraPresets->at(2).name, QStringLiteral("Window"));
+
+        // Go to one: the gimbal and zoom move there.
+        r.client->aim(-40, 10);
+        QTRY_VERIFY(std::abs(r.client->deviceState().yaw + 40) < 1.5);
+        r.client->gotoCameraPreset(0);
+        QCOMPARE(r.client->state().yaw, 30.0);  // pending target shown
+        QTRY_VERIFY(std::abs(r.fake->truth().yaw - 30) < 1e-9);
+        QCOMPARE(r.fake->truth().zoom, 2.0);
+
+        r.client->deleteCameraPreset(1);
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->cameraPresets().size(), 2);
+        QCOMPARE(r.client->freeCameraPresetSlot(), 1);
+    }
+
+    void cameraPresetMistakes()
+    {
+        Rig r(FakeBackend::Options{}, 300);
+        r.startConnected();
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.client->saveCameraPreset(kCameraPresetSlots, QStringLiteral("x"));
+        r.client->saveCameraPreset(-1, QStringLiteral("x"));
+        r.client->renameCameraPreset(1, QStringLiteral("nothing there"));
+        r.client->gotoCameraPreset(2);
+        QCOMPARE(failed.size(), 4);
+        QCOMPARE(failed.at(0).at(0).value<CameraClient::Field>(), CameraClient::FieldPresets);
+        QCOMPARE(failed.at(3).at(0).value<CameraClient::Field>(), CameraClient::FieldAim);
+        QCOMPARE(r.fake->setterCallCount(), 0);
+        // The camera takes the command but keeps its list: a refusal.
+        r.fake->ignoreCalls(QStringLiteral("storePreset"));
+        r.client->saveCameraPreset(0, QStringLiteral("Desk"));
+        QTRY_COMPARE(failed.size(), 5);
+        QCOMPARE(failed.at(4).at(1).value<FailureKind>(), FailureKind::Refused);
+        QVERIFY(r.client->cameraPresets().isEmpty());
+    }
+
+    void gotoPresetWhileTrackingTurnsTrackingOff()
+    {
+        Rig r;
+        r.startConnected();
+        r.client->saveCameraPreset(0, QStringLiteral("Desk"));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QVERIFY(isTracking(r.client->deviceState().mode));
+        r.client->gotoCameraPreset(0);
+        QCOMPARE(r.client->state().mode, TrackMode::Off);
+        QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
+        const QStringList calls = r.fake->calls();
+        QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < calls.indexOf(QStringLiteral("gotoPreset:0")));
+    }
+
+    // ---- boot position ----
+    void bootPositionRoundTrip()
+    {
+        Rig r(FakeBackend::Options{}, 300);
+        CameraState t = r.fake->truth();
+        t.mode = TrackMode::Off;
+        t.yaw = -12;
+        t.pitch = 8;
+        t.zoom = 1.5;
+        r.fake->setTruth(t);
+        r.startConnected();
+        QCOMPARE(r.client->bootPosition(), std::optional<GimbalPosition>(GimbalPosition{}));
+        r.client->setBootPositionHere();
+        QCOMPARE(r.client->bootPosition(), std::optional<GimbalPosition>(GimbalPosition{-12, 8, 1.5}));
+        QVERIFY(r.client->isPending(CameraClient::FieldBootPosition));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldBootPosition));
+        QCOMPARE(r.fake->truth().bootPosition, std::optional<GimbalPosition>(GimbalPosition{-12, 8, 1.5}));
+        r.client->aim(20, 0);
+        QTRY_VERIFY(std::abs(r.client->deviceState().yaw - 20) < 1.5);
+        r.client->gotoBootPosition();
+        QTRY_VERIFY(std::abs(r.client->deviceState().yaw + 12) < 1.5);
+        QCOMPARE(r.fake->truth().zoom, 1.5);
+        r.client->resetBootPosition();
+        QTRY_COMPARE(r.client->bootPosition(), std::optional<GimbalPosition>(GimbalPosition{}));
+        // Refused: reported for the boot position field.
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.fake->ignoreCalls(QStringLiteral("setBootPosition"));
+        r.client->setBootPositionHere();
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(0).value<CameraClient::Field>(), CameraClient::FieldBootPosition);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
+    }
+
+    void unsupportedPresetsAreReported()
+    {
+        // A backend without presets (the interface's defaults).
+        struct Minimal : FakeBackend {
+            Result readCameraPresets(QList<CameraPreset> &) override { return Result::unsupported(); }
+            Result storeCameraPreset(const CameraPreset &) override { return Result::unsupported(); }
+            Result gimbalSpeed(double, double) override { return Result::unsupported(); }
+        };
+        auto b = std::make_unique<Minimal>();
+        CameraClient c(std::move(b));
+        CameraController::Timing t = Rig::timing();
+        c.setControllerTiming(t);
+        c.start();
+        QTRY_VERIFY(c.isConnected());
+        QTest::qWait(50);
+        QVERIFY(!c.cameraPresetsKnown());
+        QSignalSpy failed(&c, &CameraClient::fieldFailed);
+        c.saveCameraPreset(0, QStringLiteral("x"));
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Unsupported);
+        QVERIFY(failed.first().at(2).toString().contains("does not support"));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestFeatures)
+#include "test_features.moc"

@@ -15,7 +15,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Multimedia)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Multimedia Network)
 
 if(OBSBOT_COVERAGE)
     include(${PROJECT_SOURCE_DIR}/cmake/Coverage.cmake)
@@ -92,7 +92,7 @@ endif()
 # Everything main() does that can be tested lives in obsbot_app.
 add_library(obsbot_app STATIC src/app/AppSupport.h src/app/AppSupport.cpp)
 target_include_directories(obsbot_app PUBLIC src/app)
-target_link_libraries(obsbot_app PUBLIC obsbot_ui)
+target_link_libraries(obsbot_app PUBLIC obsbot_ui Qt6::Network)
 if(OBSBOT_COVERAGE)
     obsbot_enable_coverage(obsbot_app)
 endif()

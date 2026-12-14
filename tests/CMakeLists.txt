@@ -19,6 +19,8 @@ obsbot_add_test(test_mainwindow)
 obsbot_add_test(test_regressions)
 obsbot_add_test(test_preview)
 obsbot_add_test(test_ux)
+obsbot_add_test(test_settings)
+obsbot_add_test(test_features)
 # test_ux sends real wheel events through the window system (QWindowSystemInterface).
 set(QT_NO_PRIVATE_MODULE_WARNING ON)
 find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)

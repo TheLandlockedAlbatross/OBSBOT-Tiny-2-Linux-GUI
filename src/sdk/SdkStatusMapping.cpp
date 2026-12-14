@@ -161,13 +161,28 @@ Device::PresetPosInfo presetToSdk(const CameraPreset &p)
     return out;
 }
 
+namespace {
+// Drop half a UTF-8 character left at the end by a byte limit.
+void trimPartialUtf8(QByteArray &b)
+{
+    if (b.isEmpty()) return;
+    qsizetype i = b.size() - 1;
+    while (i > 0 && (uchar(b[i]) & 0xC0) == 0x80) --i;
+    const uchar lead = uchar(b[i]);
+    const int need = lead < 0x80 ? 1 : (lead >> 5) == 6 ? 2 : (lead >> 4) == 14 ? 3 : 4;
+    if (b.size() - i < need) b.truncate(i);
+}
+}  // namespace
+
 QString nameFromSdk(const Device::DevDataArray &a)
 {
     const int len = std::clamp<int>(a.len, 0, int(sizeof(a.data_int8)));
     const char *p = reinterpret_cast<const char *>(a.data_int8);
     int n = 0;
     while (n < len && p[n]) ++n;
-    return QString::fromUtf8(p, n);
+    QByteArray b(p, n);
+    trimPartialUtf8(b);
+    return QString::fromUtf8(b);
 }
 
 std::string nameToSdk(const QString &name)
@@ -175,12 +190,7 @@ std::string nameToSdk(const QString &name)
     QByteArray b = name.trimmed().toUtf8();
     if (b.size() > kCameraPresetNameMax) {
         b.truncate(kCameraPresetNameMax);
-        // Do not leave half a UTF-8 character at the end.
-        qsizetype i = b.size() - 1;
-        while (i > 0 && (uchar(b[i]) & 0xC0) == 0x80) --i;
-        const uchar lead = uchar(b[i]);
-        const int need = lead < 0x80 ? 1 : (lead >> 5) == 6 ? 2 : (lead >> 4) == 14 ? 3 : 4;
-        if (b.size() - i < need) b.truncate(i);
+        trimPartialUtf8(b);
     }
     return b.toStdString();
 }

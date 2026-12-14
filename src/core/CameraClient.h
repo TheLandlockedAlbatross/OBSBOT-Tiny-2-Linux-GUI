@@ -179,7 +179,6 @@ private:
     void failControl(Control c, FailureKind kind, const QString &text);
     static QString refusedText(Field f, const CameraState &desired);
     bool matchesControl(int c) const;
-    bool presetsMatch() const;
     void sendSpeed();
     bool guardControl(Control c);
     void holdControl(Control c, quint64 id);
