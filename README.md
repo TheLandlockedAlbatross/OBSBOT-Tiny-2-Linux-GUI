@@ -78,7 +78,8 @@ one action away in a tiled window manager.
   exposure. Exposure is automatic now."). A setting the camera lacks reads
   "Not on this camera"; one it only reports reads "· read only".
 * Sections whose values the camera keeps across unplugging are marked
-  "Stored in the camera".
+  "Stored in the camera"; a change there has Undo in the footer (and Ctrl+Z).
+  A camera Undo is dropped when that camera disconnects.
 * Movement: a hold-to-move pad (speed grows with distance from the centre),
   the camera's three presets (Go, Save, Rename, Delete, each undoable) kept
   apart from the app's four Positions, and the start position (Go there, Set
@@ -282,9 +283,13 @@ in `Controls.h`):
 Gimbal:
 
 * `setGimbalSpeed(yawDegPerS, pitchDegPerS)` (±60; renewed every 250 ms
-  while held, the worker stops the camera 600 ms after the last renewal and
-  at 55° down), `stopGimbal()`, `isGimbalMoving()`, signal
-  `gimbalSpeedStopped(bool atLimit)`. Turns tracking off first, like aim.
+  while held, the worker stops the camera 600 ms after the last renewal, at
+  55° down, when the tilt cannot be read during a downward move, and before
+  it gives up on a camera that stopped answering; a downward move does not
+  start within one guard period of the limit), `stopGimbal()`,
+  `isGimbalMoving()`, signal `gimbalSpeedStopped(bool atLimit)`, after which
+  the client stops renewing. Turns tracking off first, like aim. A crashed or
+  killed app cannot stop the camera: it keeps turning until told otherwise.
 
 Camera presets (the camera's own three slots; `kCameraPresetSlots`,
 `kCameraPresetNameMax` = 63 UTF-8 bytes):
