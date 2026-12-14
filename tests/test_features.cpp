@@ -582,7 +582,9 @@ private slots:
         r.client->gotoCameraPreset(0);
         QCOMPARE(r.client->state().mode, TrackMode::Off);
         QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
+        QTRY_VERIFY(r.fake->calls().contains(QStringLiteral("gotoPreset:0")));
         const QStringList calls = r.fake->calls();
+        QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) >= 0);
         QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < calls.indexOf(QStringLiteral("gotoPreset:0")));
     }
 
