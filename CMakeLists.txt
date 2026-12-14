@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ObsbotClient VERSION 0.1.0 LANGUAGES CXX)
+project(ObsbotGui VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -107,25 +107,25 @@ if(OBSBOT_COVERAGE)
     obsbot_enable_coverage(obsbot_app)
 endif()
 
-add_executable(obsbot-client src/app/main.cpp)
-target_link_libraries(obsbot-client PRIVATE obsbot_app)
-target_compile_definitions(obsbot-client PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+add_executable(obsbot-gui src/app/main.cpp)
+target_link_libraries(obsbot-gui PRIVATE obsbot_app)
+target_compile_definitions(obsbot-gui PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
 include(GNUInstallDirs)
 if(OBSBOT_WITH_SDK)
-    target_link_libraries(obsbot-client PRIVATE obsbot_sdk)
+    target_link_libraries(obsbot-gui PRIVATE obsbot_sdk)
     # Built: run against the SDK in place. Installed: libdev is installed next
     # to the app's lib directory, so the install does not depend on this tree.
-    set_target_properties(obsbot-client PROPERTIES
-        BUILD_RPATH "${OBSBOT_SDK_LIBDIR}" INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/obsbot-client")
+    set_target_properties(obsbot-gui PROPERTIES
+        BUILD_RPATH "${OBSBOT_SDK_LIBDIR}" INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}/obsbot-gui")
     file(GLOB OBSBOT_SDK_SHARED "${OBSBOT_SDK_LIBDIR}/libdev.so*")
-    install(FILES ${OBSBOT_SDK_SHARED} DESTINATION ${CMAKE_INSTALL_LIBDIR}/obsbot-client)
+    install(FILES ${OBSBOT_SDK_SHARED} DESTINATION ${CMAKE_INSTALL_LIBDIR}/obsbot-gui)
 endif()
 if(OBSBOT_COVERAGE)
-    obsbot_enable_coverage(obsbot-client)
+    obsbot_enable_coverage(obsbot-gui)
 endif()
 
-install(TARGETS obsbot-client DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES resources/obsbot-client.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(TARGETS obsbot-gui DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES resources/obsbot-gui.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 
 # ---- Tests -------------------------------------------------------------------
 if(OBSBOT_BUILD_TESTS)

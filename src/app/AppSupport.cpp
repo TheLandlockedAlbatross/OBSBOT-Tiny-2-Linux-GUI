@@ -7,6 +7,7 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -202,13 +203,29 @@ CameraState fakeTruth(const QString &state, CameraState truth)
     return truth;
 }
 
+QString legacySettingsPath(const QString &settingsPath)
+{
+    // <config>/obsbot-gui/obsbot-gui.conf -> <config>/obsbot-client/obsbot-client.conf
+    QDir configHome = QFileInfo(settingsPath).absoluteDir();
+    configHome.cdUp();
+    return configHome.filePath(QStringLiteral("obsbot-client/obsbot-client.conf"));
+}
+
+bool migrateLegacySettings(const QString &settingsPath, const QString &legacyPath)
+{
+    if (QFileInfo::exists(settingsPath) || !QFileInfo(legacyPath).isFile()) return false;
+    if (!QDir().mkpath(QFileInfo(settingsPath).absolutePath())) return false;
+    return QFile::copy(legacyPath, settingsPath);  // the old file stays, for an older build
+}
+
 std::unique_ptr<QSettings> openSettings(const Options &o, const QString &defaultPath, const QString &tempDir)
 {
     QString path = o.settingsPath;
-    if (path.isEmpty()) path = o.fake ? QDir(tempDir).filePath(QStringLiteral("obsbot-client-fake.ini")) : defaultPath;
+    if (path.isEmpty()) path = o.fake ? QDir(tempDir).filePath(QStringLiteral("obsbot-gui-fake.ini")) : defaultPath;
+    if (path == defaultPath) migrateLegacySettings(defaultPath, legacySettingsPath(defaultPath));
     if (!o.screenshot.isEmpty()) {
         // Work on a copy: a screenshot run must not change saved choices.
-        const QString copy = QDir(tempDir).filePath(QStringLiteral("obsbot-client-screenshot.ini"));
+        const QString copy = QDir(tempDir).filePath(QStringLiteral("obsbot-gui-screenshot.ini"));
         QFile::remove(copy);
         if (QFile::exists(path)) QFile::copy(path, copy);
         QFile::setPermissions(copy, QFile::ReadOwner | QFile::WriteOwner);
@@ -223,14 +240,14 @@ std::unique_ptr<QSettings> openSettings(const Options &o, const QString &default
 std::unique_ptr<QLockFile> acquireInstanceLock(const QString &runtimeDir)
 {
     const QString dir = runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir;
-    auto lock = std::make_unique<QLockFile>(QDir(dir).filePath(QStringLiteral("obsbot-client.lock")));
+    auto lock = std::make_unique<QLockFile>(QDir(dir).filePath(QStringLiteral("obsbot-gui.lock")));
     if (!lock->tryLock(200)) return nullptr;
     return lock;
 }
 
 InstanceChannel::InstanceChannel(const QString &runtimeDir, QObject *parent)
     : QObject(parent),
-      m_path(QDir(runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir).filePath(QStringLiteral("obsbot-client.sock")))
+      m_path(QDir(runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir).filePath(QStringLiteral("obsbot-gui.sock")))
 {
 }
 

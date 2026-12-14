@@ -57,8 +57,17 @@ bool openSettingsPage(MainWindow &window, const QString &spec);
 
 // The settings to use. Screenshots run on a throw-away copy so they never
 // change the user's window size or preview choice; --fake-camera without
-// --settings uses a separate file. `defaultPath` is the normal settings file.
+// --settings uses a separate file. `defaultPath` is the normal settings file;
+// when it is the one used and does not exist yet, the settings saved under
+// the app's former name (obsbot-client) are copied into it first.
 std::unique_ptr<QSettings> openSettings(const Options &o, const QString &defaultPath, const QString &tempDir);
+
+// Where the app kept its settings under its former name: obsbot-client's
+// folder beside `settingsPath`'s, in the same config home.
+QString legacySettingsPath(const QString &settingsPath);
+// Copies `legacyPath` to `settingsPath` if only the former exists; the old
+// file is left in place. True if it copied.
+bool migrateLegacySettings(const QString &settingsPath, const QString &legacyPath);
 
 // One instance per session for the real camera. Null if another one runs.
 std::unique_ptr<QLockFile> acquireInstanceLock(const QString &runtimeDir);

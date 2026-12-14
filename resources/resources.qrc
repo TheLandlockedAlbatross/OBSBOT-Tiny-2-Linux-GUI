@@ -4,6 +4,6 @@
         <file>chevron.svg</file>
         <file>check.svg</file>
         <file>dash.svg</file>
-        <file>obsbot-client.svg</file>
+        <file>obsbot-gui.svg</file>
     </qresource>
 </RCC>

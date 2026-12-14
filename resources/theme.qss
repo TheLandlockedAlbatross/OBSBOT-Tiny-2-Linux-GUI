@@ -1,4 +1,4 @@
-/* obsbot-client theme. Colour tokens (at-sign + name) come from src/ui/Theme.cpp.
+/* obsbot-gui theme. Colour tokens (at-sign + name) come from src/ui/Theme.cpp.
 
    How red is used (the one accent), everywhere in the app:
      solid red fill   the camera is tracking right now (confirmed by the camera)

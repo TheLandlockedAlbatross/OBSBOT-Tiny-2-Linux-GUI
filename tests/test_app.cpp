@@ -7,6 +7,7 @@
 #include "SettingControls.h"
 #include "SettingsPanel.h"
 
+#include <QDir>
 #include <QFile>
 #include <QProcess>
 #include <QLockFile>
@@ -27,10 +28,18 @@ class TestApp : public QObject {
     Q_OBJECT
     static std::optional<Options> parse(QStringList args, QString *text = nullptr, bool *err = nullptr)
     {
-        args.prepend(QStringLiteral("obsbot-client"));
+        args.prepend(QStringLiteral("obsbot-gui"));
         return parseArguments(args, text, err);
     }
+    QTemporaryDir m_config;  // XDG_CONFIG_HOME for the whole run
+
 private slots:
+    void initTestCase()
+    {
+        // Before anything reads the user config path: no test touches ~/.config.
+        QVERIFY(m_config.isValid());
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(m_config.path()));
+    }
     void init() { QTest::failOnWarning(); }
 
     void defaults()
@@ -213,6 +222,70 @@ private slots:
         QCOMPARE(after.readAll(), original);
     }
 
+    // The app was called obsbot-client. Its settings file is copied to the new
+    // name the first time the new one is missing; the old file is never changed.
+    void settingsMigration_data()
+    {
+        QTest::addColumn<bool>("hadOld");
+        QTest::addColumn<bool>("hadNew");
+        QTest::newRow("only the old file: copied") << true << false;
+        QTest::newRow("both: the new one wins, untouched") << true << true;
+        QTest::newRow("only the new file") << false << true;
+        QTest::newRow("neither: nothing created") << false << false;
+    }
+    void settingsMigration()
+    {
+        QFETCH(bool, hadOld);
+        QFETCH(bool, hadNew);
+        // XDG_CONFIG_HOME was pointed at m_config before any QSettings use.
+        const QString defaultPath = QSettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("obsbot-gui"),
+                                              QStringLiteral("obsbot-gui"))
+                                        .fileName();
+        QCOMPARE(defaultPath, m_config.filePath(QStringLiteral("obsbot-gui/obsbot-gui.conf")));
+        const QString oldPath = legacySettingsPath(defaultPath);
+        QCOMPARE(oldPath, m_config.filePath(QStringLiteral("obsbot-client/obsbot-client.conf")));
+        QDir(m_config.filePath(QStringLiteral("obsbot-gui"))).removeRecursively();
+        QDir(m_config.filePath(QStringLiteral("obsbot-client"))).removeRecursively();
+
+        auto write = [](const QString &path, const QString &who) {
+            QSettings s(path, QSettings::IniFormat);
+            s.setValue("window/geometry", QByteArray("geometry of ") + who.toLatin1());
+            s.setValue("presets/1/name", who);
+        };
+        auto bytes = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        if (hadOld) write(oldPath, QStringLiteral("old"));
+        if (hadNew) write(defaultPath, QStringLiteral("new"));
+        const QByteArray oldBefore = bytes(oldPath), newBefore = bytes(defaultPath);
+
+        QTemporaryDir tmp;
+        Options o;
+        o.fake = true;  // the simulator never reads or copies the real settings
+        openSettings(o, defaultPath, tmp.path());
+        QCOMPARE(QFile::exists(defaultPath), hadNew);
+
+        o.fake = false;
+        {
+            auto s = openSettings(o, defaultPath, tmp.path());
+            QCOMPARE(s->fileName(), defaultPath);
+            if (hadNew)
+                QCOMPARE(s->value("presets/1/name").toString(), QStringLiteral("new"));
+            else if (hadOld)
+                QCOMPARE(s->value("presets/1/name").toString(), QStringLiteral("old"));
+            else
+                QVERIFY(s->allKeys().isEmpty());
+        }
+        QCOMPARE(bytes(oldPath), oldBefore);  // old file unchanged (or still absent)
+        QCOMPARE(QFile::exists(oldPath), hadOld);
+        if (hadNew) QCOMPARE(bytes(defaultPath), newBefore);
+        else if (hadOld) QCOMPARE(bytes(defaultPath), oldBefore);
+        else QVERIFY(!QFile::exists(defaultPath));
+        // Copied once: a second start changes nothing.
+        QCOMPARE(migrateLegacySettings(defaultPath, oldPath), false);
+    }
+
     void oneInstanceAtATime()
     {
         QTemporaryDir dir;
@@ -344,7 +417,7 @@ private slots:
         env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         p.setProcessEnvironment(env);
         p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        p.start(QStringLiteral(OBSBOT_CLIENT_BIN),
+        p.start(QStringLiteral(OBSBOT_GUI_BIN),
                 {QStringLiteral("--fake-camera"), QStringLiteral("--settings"), dir.filePath(QStringLiteral("s.ini"))});
         QVERIFY(p.waitForStarted());
         // From the moment main() catches the signal (a sanitizer build takes

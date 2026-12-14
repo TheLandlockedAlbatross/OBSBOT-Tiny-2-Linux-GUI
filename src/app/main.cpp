@@ -1,4 +1,4 @@
-// obsbot-client: control an OBSBOT Tiny 2 from the desktop.
+// obsbot-gui: control an OBSBOT Tiny 2 from the desktop.
 
 #include "AppSupport.h"
 #include "CameraClient.h"
@@ -42,11 +42,11 @@ int main(int argc, char **argv)
     std::signal(SIGHUP, onSignal);
     app::preferSoftwareVideo();  // before Qt Multimedia loads (see AppSupport.h)
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("obsbot-client"));
-    QApplication::setOrganizationName(QStringLiteral("obsbot-client"));
+    QApplication::setApplicationName(QStringLiteral("obsbot-gui"));
+    QApplication::setOrganizationName(QStringLiteral("obsbot-gui"));
     QApplication::setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
-    QApplication::setWindowIcon(QIcon(QStringLiteral(":/obsbot-client.svg")));
-    QApplication::setDesktopFileName(QStringLiteral("obsbot-client"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/obsbot-gui.svg")));
+    QApplication::setDesktopFileName(QStringLiteral("obsbot-gui"));
 
     QString text;
     bool isError = false;
@@ -58,7 +58,7 @@ int main(int argc, char **argv)
     const app::Options opt = *parsed;
 #ifndef OBSBOT_HAVE_SDK
     if (!opt.fake) {
-        std::fprintf(stderr, "obsbot-client: built without the OBSBOT SDK; only --fake-camera is available\n");
+        std::fprintf(stderr, "obsbot-gui: built without the OBSBOT SDK; only --fake-camera is available\n");
         return 2;
     }
 #endif
@@ -73,10 +73,10 @@ int main(int argc, char **argv)
         if (!lock) {
             // The running instance shows its window; nothing else to do.
             if (opt.screenshot.isEmpty() && channel.notifyRunning()) {
-                std::fprintf(stderr, "obsbot-client: already running; raised its window\n");
+                std::fprintf(stderr, "obsbot-gui: already running; raised its window\n");
                 return 0;
             }
-            std::fprintf(stderr, "obsbot-client: already running\n");
+            std::fprintf(stderr, "obsbot-gui: already running\n");
             // Started from a launcher there is no terminal to read that line.
             if (opt.screenshot.isEmpty())
                 QMessageBox::information(nullptr, QStringLiteral("OBSBOT"),
@@ -144,10 +144,10 @@ int main(int argc, char **argv)
         const int delay = opt.screenshotDelayMs >= 0 ? opt.screenshotDelayMs : (opt.fake ? 700 : 7000);
         QTimer::singleShot(delay, &window, [&]() {
             if (!window.grab().save(opt.screenshot)) {
-                std::fprintf(stderr, "obsbot-client: could not write %s\n", qPrintable(opt.screenshot));
+                std::fprintf(stderr, "obsbot-gui: could not write %s\n", qPrintable(opt.screenshot));
                 shotResult = 1;
             } else {
-                std::fprintf(stderr, "obsbot-client: wrote %s (%dx%d)\n", qPrintable(opt.screenshot), window.width(),
+                std::fprintf(stderr, "obsbot-gui: wrote %s (%dx%d)\n", qPrintable(opt.screenshot), window.width(),
                              window.height());
             }
             window.close();
@@ -158,14 +158,14 @@ int main(int argc, char **argv)
     app::StallWatcher stalls;
     if (opt.watchStalls) {
         QObject::connect(&stalls, &app::StallWatcher::stalled, [](qint64 gap, qint64 at) {
-            std::fprintf(stderr, "obsbot-client: UI thread stalled %lld ms at %lld ms\n", (long long)gap, (long long)at);
+            std::fprintf(stderr, "obsbot-gui: UI thread stalled %lld ms at %lld ms\n", (long long)gap, (long long)at);
         });
         stalls.start();
     }
 
     int rc = app.exec();
     if (opt.watchStalls)
-        std::fprintf(stderr, "obsbot-client: worst UI-thread gap %lld ms, %d stalls over 60 ms\n",
+        std::fprintf(stderr, "obsbot-gui: worst UI-thread gap %lld ms, %d stalls over 60 ms\n",
                      (long long)stalls.worstGapMs(), stalls.stallCount());
     if (shotResult) rc = shotResult;
 

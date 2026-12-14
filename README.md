@@ -50,7 +50,7 @@ This project is not affiliated with or endorsed by OBSBOT (Remo Tech).
 
 ```sh
 cmake -S . -B build && cmake --build build -j
-./build/obsbot-client
+./build/obsbot-gui
 ```
 
 Without the SDK, `-DOBSBOT_WITH_SDK=OFF` builds an app that only drives the
@@ -58,7 +58,7 @@ simulated camera, which is enough to try the interface and run the tests:
 
 ```sh
 cmake -S . -B build -DOBSBOT_WITH_SDK=OFF && cmake --build build -j
-./build/obsbot-client --fake-camera
+./build/obsbot-gui --fake-camera
 ```
 
 Useful flags (`--help` lists all):
@@ -71,7 +71,7 @@ Useful flags (`--help` lists all):
 | `--screenshot PNG --size WxH --delay MS` | render the window to a PNG and exit (use with `QT_QPA_PLATFORM=offscreen`) |
 | `--no-preview` | start with the picture off (frees the video for other apps) |
 | `--watch-stalls` | print any UI-thread stall over 60 ms, and the worst gap at exit |
-| `--settings FILE` | use another settings file (default `~/.config/obsbot-client/obsbot-client.conf`) |
+| `--settings FILE` | use another settings file (default `~/.config/obsbot-gui/obsbot-gui.conf`; on first start, settings saved by older versions under `~/.config/obsbot-client/` are copied there) |
 
 Only one instance runs against the real camera at a time (lock in `$XDG_RUNTIME_DIR`).
 
