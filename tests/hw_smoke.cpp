@@ -2,6 +2,7 @@
 // Not part of the default test run (configure with -DOBSBOT_HW_TESTS=ON).
 //
 //   hw_smoke [motion] [settings] [features]     (default: all three)
+//   hw_smoke killsafe                           (only when named; last)
 //
 // motion:   tracking mode, aim, coalescing, zoom, sleep/wake, refusal.
 // settings: every writable setting the camera reports (image, AI, voice,
@@ -10,6 +11,11 @@
 //           is compared with the value it had at the start.
 // features: gimbal speed and stop, FOV read as zoom, the camera's own
 //           presets (only in a free slot) and the boot position.
+// killsafe: aims at 0,0, holds a move right at 20 deg/s for 1.5 s, then
+//           exits on the spot: no stop, no cleanup, as if killed. Read the
+//           camera afterwards (`obsbot status`, twice, a second apart): it
+//           should be at rest near yaw 30-35, not still turning. The other
+//           sections' restore promise does not apply to this one.
 // Everything it changes is restored: tracking mode, gimbal position, zoom,
 // sleep state, every setting, presets and the boot position. FOV and
 // auto-zoom are left as found (zoom restored resets the FOV to "none", as it
@@ -253,6 +259,29 @@ static void featuresSection(CameraClient &c)
     }
 }
 
+[[noreturn]] static void killsafeSection(CameraClient &c)
+{
+    constexpr double kSpeed = 20.0;
+    constexpr int kHoldMs = 1500;
+    std::printf("killsafe\n");
+    c.setTrackMode(TrackMode::Off);
+    waitFor("tracking off", [&] { return c.deviceState().mode == TrackMode::Off; }, 8000, c);
+    c.aim(0, 0);
+    waitFor("aim 0,0", [&] { return near(c.deviceState().yaw, 0, 2) && near(c.deviceState().pitch, 0, 2); }, 6000, c);
+    QTest::qWait(500);
+    const double y0 = c.deviceState().yaw;
+    c.setGimbalSpeed(kSpeed, 0);
+    QTest::qWait(kHoldMs);
+    const double yLast = c.deviceState().yaw;
+    std::printf("  held %.0f deg/s for %.1f s from yaw %.1f (last read %.1f); exiting now without a stop\n", kSpeed,
+                kHoldMs / 1000.0, y0, yLast);
+    std::printf("  expect: at rest near yaw %.0f-%.0f within a second; still turning = FAIL\n",
+                y0 + kSpeed * kHoldMs / 1000.0, y0 + kSpeed * kHoldMs / 1000.0 + kSpeed * 0.25 + 2);
+    std::printf("  check:  sleep 1; obsbot status; sleep 2; obsbot status\n");
+    std::fflush(stdout);
+    _exit(0);  // like SIGKILL: no shutdown, no stop, the SDK connection just goes
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -382,6 +411,7 @@ int main(int argc, char **argv)
 rest:
     if (sections.contains(QStringLiteral("settings"))) settingsSection(c);
     if (sections.contains(QStringLiteral("features"))) featuresSection(c);
+    if (sections.contains(QStringLiteral("killsafe"))) killsafeSection(c);
 
     std::printf("hw_smoke: %s (%d failure%s) in %.1f s\n", failures ? "FAILED" : "passed", failures,
                 failures == 1 ? "" : "s", total.elapsed() / 1000.0);
