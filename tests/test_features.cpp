@@ -735,6 +735,58 @@ private slots:
         QCOMPARE(r.fake->truth().controls[size_t(Control::Hdr)], std::optional<int>(1));
     }
 
+    void hdrWaitIsVisibleToTheUi()
+    {
+        // The UI says "waiting" while the worker holds an HDR switch back.
+        CameraController::Timing t = Rig::timing();
+        t.settingIntervalScale = 600.0 / controlMinIntervalMs(Control::Hdr);
+        Rig r(FakeBackend::Options{}, 1500, t);
+        r.startConnected();
+        QCOMPARE(r.client->controlWaitMs(Control::Hdr), 0);
+        r.client->setControl(Control::Hdr, 1);
+        QVERIFY(r.client->controlWaitMs(Control::Hdr) <= 0);  // the first switch goes at once
+        QTRY_VERIFY(!r.client->isPending(Control::Hdr));
+        r.client->setControl(Control::Hdr, 0);
+        QTRY_VERIFY(r.client->controlWaitMs(Control::Hdr) > 0);  // sent after the first finished
+        const int w = r.client->controlWaitMs(Control::Hdr);
+        QVERIFY2(w > 300 && w <= 600, qPrintable(QString::number(w)));
+        QTest::qWait(150);
+        QVERIFY(r.client->controlWaitMs(Control::Hdr) < w);  // counts down
+        QTRY_VERIFY(!r.client->isPending(Control::Hdr));
+        QCOMPARE(r.client->controlWaitMs(Control::Hdr), 0);
+        // Other settings never wait.
+        r.client->setControl(Control::Brightness, 60);
+        r.client->setControl(Control::Brightness, 61);
+        QTRY_VERIFY(r.client->isPending(Control::Brightness));
+        QCOMPARE(r.client->controlWaitMs(Control::Brightness), 0);
+    }
+
+    void restoredPresetIsExact()
+    {
+        Rig r;
+        r.startConnected();
+        CameraPreset p{1, QStringLiteral("  Desk "), {-33.5, 12.25, 2.5}};
+        r.client->restoreCameraPreset(p);
+        QVERIFY(r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->cameraPresets().size(), 1);
+        QCOMPARE(r.client->cameraPresets().first().name, QStringLiteral("Desk"));
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        const QList<CameraPreset> l = r.client->cameraPresets();
+        QCOMPARE(l.size(), 1);
+        QCOMPARE(l.first().id, 1);
+        QCOMPARE(l.first().position.yaw, -33.5);
+        QCOMPARE(l.first().position.pitch, 12.25);
+        QCOMPARE(l.first().position.zoom, 2.5);
+        // Out of range values are clamped like an aim; a bad slot is refused.
+        r.client->restoreCameraPreset({0, QString(), {500, 90, 9}});
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QCOMPARE(r.client->cameraPresets().first().position, (GimbalPosition{kYawMax, kPitchMax, kZoomMax}));
+        QSignalSpy failed(r.client.get(), &CameraClient::fieldFailed);
+        r.client->restoreCameraPreset({kCameraPresetSlots, QString(), {}});
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
+    }
+
     void unsupportedPresetsAreReported()
     {
         // A backend without presets (the interface's defaults).

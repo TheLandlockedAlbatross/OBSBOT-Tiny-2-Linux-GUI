@@ -469,6 +469,14 @@ Command CameraClient::make(Command::Kind kind)
 
 void CameraClient::dispatch(const Command &cmd)
 {
+    if (cmd.kind == Command::SetControl && int(cmd.control) >= 0 && int(cmd.control) < kControlCount) {
+        // The worker holds a write back until the setting's minimum interval
+        // since the last one has passed; mirror that to show the wait.
+        qint64 &at = m_controlWriteAt[size_t(cmd.control)];
+        const qint64 gap = qint64(controlMinIntervalMs(cmd.control) * m_intervalScale);
+        const qint64 t = now();
+        at = gap > 0 && at > 0 && t - at < gap ? at + gap : t;
+    }
     emit commandSent(cmd);
     if (!m_controller || m_stopped) return;
     CameraController *ctl = m_controller;
@@ -707,6 +715,12 @@ bool CameraClient::controlTakesEffect(Control c) const
     return obsbot::controlTakesEffect(c, m_display.controls);
 }
 
+int CameraClient::controlWaitMs(Control c) const
+{
+    if (!isPending(c)) return 0;
+    return int(std::max<qint64>(0, m_controlWriteAt[size_t(c)] - now()));
+}
+
 bool CameraClient::guardControl(Control c)
 {
     const int i = int(c);
@@ -855,14 +869,33 @@ void CameraClient::saveCameraPreset(int slot, const QString &name)
     p.id = slot;
     p.name = name.trimmed();
     p.position = {m_device.yaw, m_device.pitch, m_device.zoomKnown ? m_device.zoom : 1.0};
+    storePreset(p);
+}
+
+void CameraClient::restoreCameraPreset(const CameraPreset &p)
+{
+    if (p.id < 0 || p.id >= kCameraPresetSlots) {
+        failField(FieldPresets, FailureKind::Refused,
+                  QStringLiteral("The camera keeps %1 positions; there is no slot %2.").arg(kCameraPresetSlots).arg(p.id + 1));
+        return;
+    }
+    if (!guard(false)) return;
+    CameraPreset q = p;
+    q.name = p.name.trimmed();
+    q.position = {clampYaw(p.position.yaw), clampPitch(p.position.pitch), clampZoom(p.position.zoom)};
+    storePreset(q);
+}
+
+void CameraClient::storePreset(const CameraPreset &p)
+{
     Command c = make(Command::PresetStore);
-    c.intValue = slot;
+    c.intValue = p.id;
     c.text = p.name;
     c.value = p.position.yaw;
     c.value2 = p.position.pitch;
     c.value3 = p.position.zoom;
     QList<CameraPreset> want = cameraPresets();
-    want.removeIf([slot](const CameraPreset &e) { return e.id == slot; });
+    want.removeIf([&p](const CameraPreset &e) { return e.id == p.id; });
     want.append(p);
     sortPresets(want);
     holdPresets(want, c.id, Command::ChPresets);

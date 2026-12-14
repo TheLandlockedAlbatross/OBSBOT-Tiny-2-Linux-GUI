@@ -46,7 +46,11 @@ public:
 
     // Test hooks; call before start().
     void setClock(Clock clock) { m_clock = std::move(clock); }
-    void setControllerTiming(const CameraController::Timing &t) { m_controller->setTiming(t); }
+    void setControllerTiming(const CameraController::Timing &t)
+    {
+        m_intervalScale = t.settingIntervalScale;
+        m_controller->setTiming(t);
+    }
     void setHoldTimeoutMs(int ms) { m_holdMs = ms; }
     void setSearchWindowMs(int ms) { m_searchMs = ms; }
     // No word from the worker for this long means the camera is not answering.
@@ -116,6 +120,10 @@ public:
     // False while an automatic setting makes `c` ineffective (e.g. the white
     // balance temperature while automatic white balance is on).
     bool controlTakesEffect(Control c) const;
+    // While a request for `c` is pending and the worker holds it back for the
+    // setting's minimum interval (HDR: 3 s between switches), how long until
+    // it is sent, in ms; 0 otherwise.
+    int controlWaitMs(Control c) const;
     // Coalesced per control (a slider drag sends as fast as the camera
     // answers); confirmed by reading the value back.
     void setControl(Control c, int value);
@@ -141,6 +149,9 @@ public:
     void deleteCameraPreset(int slot);
     void renameCameraPreset(int slot, const QString &name);
     void gotoCameraPreset(int slot);  // turns tracking off first, like aim
+    // Store `p` exactly as given (slot p.id, its name and position): puts back
+    // a preset that a save or delete replaced.
+    void restoreCameraPreset(const CameraPreset &p);
 
     // ---- the camera's boot position ----
     std::optional<GimbalPosition> bootPosition() const { return m_display.bootPosition; }
@@ -182,6 +193,7 @@ private:
     bool matchesControl(int c) const;
     void sendSpeed();
     void sendBootPosition(const GimbalPosition &p);
+    void storePreset(const CameraPreset &p);
     bool guardControl(Control c);
     void holdControl(Control c, quint64 id);
     void holdPresets(const QList<CameraPreset> &want, quint64 id, Command::Channel ch);
@@ -225,6 +237,9 @@ private:
     };
     std::array<Hold, FieldCount> m_holds;
     std::array<Hold, kControlCount> m_controlHolds;
+    // When the worker will write each setting (its minimum interval applied).
+    std::array<qint64, kControlCount> m_controlWriteAt{};
+    double m_intervalScale = 1.0;
     QTimer m_speedTimer;
     double m_speedYaw = 0.0, m_speedPitch = 0.0;
 
