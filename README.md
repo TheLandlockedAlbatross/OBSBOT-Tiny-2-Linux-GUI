@@ -29,9 +29,11 @@ What it is built around:
 * **It is tested.** 15 test programs against a simulated camera, a hardware
   smoke test, and coverage that counts every source file.
 
-Status: written for and tested on one Tiny 2 (firmware 6.0.10.1) on Arch Linux
-under Wayland. Tiny 2 Lite, Tiny SE and other models are not supported yet.
-Firmware update, virtual camera and gamepad control are not included.
+**This is specifically for the Tiny 2.** It was written for and tested on one
+Tiny 2 (firmware 6.0.10.1) on Arch Linux under Wayland, and it ignores every
+other model. See [Supported cameras](#supported-cameras) for what might carry
+over to other OBSBOT models (untested guesses, no promises). Firmware update,
+virtual camera and gamepad control are not included.
 
 This project is not affiliated with or endorsed by OBSBOT (Remo Tech).
 
@@ -74,6 +76,53 @@ Useful flags (`--help` lists all):
 | `--settings FILE` | use another settings file (default `~/.config/obsbot-gui/obsbot-gui.conf`; on first start, settings saved by older versions under `~/.config/obsbot-client/` are copied there) |
 
 Only one instance runs against the real camera at a time (lock in `$XDG_RUNTIME_DIR`).
+
+## Supported cameras
+
+This app is built for the OBSBOT Tiny 2 and tested on exactly one camera: a
+Tiny 2 (USB id 3564:fef8, firmware 6.0.10.1). No other model is supported.
+If you plug in a different OBSBOT, the app ignores it and keeps saying that
+no camera is connected.
+
+Everything below about other models is an educated guess from the vendor
+SDK headers, which mark each call with the product series it is for. None of
+it has been tried on real hardware, and none of it is a promise. The image
+settings (brightness, white balance, exposure, focus and so on) are standard
+UVC controls, so they will probably work on any OBSBOT webcam once the app
+can find its video device. Everything else goes through the vendor SDK and
+depends on the model.
+
+| Model | Expectation | Why |
+|---|---|---|
+| Tiny 2 | Works | The camera this app was written and tested on. |
+| Tiny 2 Lite | Probably works with small changes | The SDK marks most calls this app uses for the "tiny2 series", which is probably the Tiny 2 and the Lite. It uses the same status block. It has a different USB id, and the headers do not say which Tiny 2 features the Lite lacks. |
+| Tiny SE | Partly | The headers name the Tiny SE for the tracking modes, AI status fields and status block, but not for the gimbal, zoom, preset, voice or start-up calls. |
+| Tiny 3, Tiny 3 Lite | Unknown | They are in the SDK's product list and share the status block. No call lists them as supported, and they add tracking and audio modes this app does not know. |
+| Tiny, Tiny 4K | Partly | Zoom, field of view, sleep, presets and moving to a position are listed for them. Reading the gimbal position, stopping it, preset names, zone tracking, voice commands, setting the tracking mode and start-up mode are Tiny 2 only. Tracking uses a different call. |
+| Meet, Meet 4K, Meet 2, Meet SE | Image settings only, at best | No gimbal call lists any Meet model. Framing works through separate Meet-only calls. Meet and Meet 4K report status in a different layout. |
+| Tail Air, Tail 2, Tail 2S | Unlikely | They use a different status layout, different tracking modes and a separate call family for newer models. They are also network cameras, and this app turns off network discovery. |
+| Me, HDMI box, NDI box | No | Not PTZ webcams. |
+
+To try another model, these parts of the code would have to change:
+
+* `src/sdk/SdkStatusMapping.cpp`: `isSupported()` accepts only `ObsbotProdTiny2`
+  (and `tests/test_sdkmapping.cpp` checks that it refuses the Tiny 2 Lite).
+* `src/core/UsbIdentity.h`: `kTiny2UsbId` ("3564:fef8") finds both the V4L2
+  node for image settings (`V4l2Controls::findTiny2Node`) and the preview
+  (`src/ui/PreviewSource.cpp`). Another model has another USB id.
+* `src/sdk/SdkStatusMapping.cpp`: `applyTinyStatus()` always reads the Tiny
+  part of the status block. Meet and Tail models fill a different part.
+* `src/sdk/SdkStatusMapping.cpp`: `tiny2SdkCaps()` marks every SDK setting as
+  supported. Another model needs its own list, so that missing features
+  are hidden instead of failing.
+* `src/core/CameraTypes.h` and `src/core/Controls.cpp`: zoom 1x to 4x,
+  pan ±140°, tilt -90° to 55°, and the measured encodings in
+  `src/sdk/SdkCalls.h` (gesture indices, voice bits) are Tiny 2 values.
+
+If you own another OBSBOT model and try this, please open an issue with
+the model, its USB id (`lsusb`), its firmware version and what did or did
+not work. Reports like that are the only way this list can move from
+guesses to facts.
 
 ## Keys
 
