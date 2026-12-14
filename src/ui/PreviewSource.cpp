@@ -316,7 +316,7 @@ PreviewWindowWatcher::PreviewWindowWatcher(PreviewSource *source, QWidget *windo
 
 void PreviewWindowWatcher::onApplicationStateChanged(Qt::ApplicationState state)
 {
-    if (state == Qt::ApplicationActive && m_source->videoBusy()) m_source->retry();
+    if (m_source && state == Qt::ApplicationActive && m_source->videoBusy()) m_source->retry();
 }
 
 bool PreviewWindowWatcher::eventFilter(QObject *obj, QEvent *event)
@@ -334,5 +334,5 @@ bool PreviewWindowWatcher::eventFilter(QObject *obj, QEvent *event)
 
 void PreviewWindowWatcher::update()
 {
-    m_source->setSuspended(!m_window->isVisible() || m_window->isMinimized());
+    if (m_source) m_source->setSuspended(!m_window->isVisible() || m_window->isMinimized());
 }

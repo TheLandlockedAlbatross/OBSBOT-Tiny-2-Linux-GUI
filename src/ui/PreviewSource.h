@@ -11,6 +11,7 @@
 #include <QCameraDevice>
 #include <QImage>
 #include <QObject>
+#include <QPointer>
 #include <QSize>
 #include <QVideoFrame>
 #include <atomic>
@@ -198,6 +199,6 @@ protected:
 
 private:
     void update();
-    PreviewSource *m_source;
+    QPointer<PreviewSource> m_source;  // may be destroyed before the window
     QWidget *m_window;
 };
