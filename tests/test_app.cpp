@@ -4,9 +4,12 @@
 #include "FakeBackend.h"
 #include "FakePreviewSource.h"
 #include "MainWindow.h"
+#include "SettingControls.h"
+#include "SettingsPanel.h"
 
 #include <QFile>
 #include <QLockFile>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -84,8 +87,90 @@ private slots:
         QCOMPARE(fakeTruth("asleep", base).run, RunState::Asleep);
         QCOMPARE(fakeTruth("manual", base).mode, TrackMode::Off);
         QCOMPARE(fakeTruth("connected", base), base);
-        for (const char *s : {"connected", "manual", "disconnected", "searching", "asleep", "busy", "error"})
+        for (const char *s : {"connected", "manual", "disconnected", "searching", "asleep", "busy", "error",
+                              "settings-pending", "settings-failures", "presets"})
             QVERIFY(isKnownFakeState(s));
+        QVERIFY(fakeOptions("settings-pending", 0).latencyMs >= 300);
+    }
+
+    void settingsPageFlag()
+    {
+        auto o = parse({"--settings-page", "ai:gesture-zoom"});
+        QVERIFY(o);
+        QCOMPARE(o->settingsPage, QStringLiteral("ai:gesture-zoom"));
+        QVERIFY(parse({"--settings-page", "device"}));
+        for (const char *bad : {"nowhere", "picture:no-such-setting", ""}) {
+            QString text;
+            bool err = false;
+            QVERIFY2(!parse({"--settings-page", bad}, &text, &err), bad);
+            QVERIFY(err);
+            QVERIFY(text.contains(QStringLiteral("--settings-page")));
+        }
+
+        auto b = std::make_unique<FakeBackend>();
+        CameraClient client(std::move(b));
+        QTemporaryDir dir;
+        QSettings s(dir.filePath("s.ini"), QSettings::IniFormat);
+        MainWindow win(&client, nullptr, &s);
+        win.resize(1000, 700);
+        win.show();
+        QVERIFY(!openSettingsPage(win, QStringLiteral("nowhere")));
+        QVERIFY(!win.settingsOpen());
+        QVERIFY(openSettingsPage(win, QStringLiteral("movement")));
+        QVERIFY(win.settingsOpen());
+        QCOMPARE(win.settingsPanel()->page(), SettingsPanel::MovementPage);
+        // A setting that lives on another page wins: it opens where the setting is.
+        QVERIFY(openSettingsPage(win, QStringLiteral("device:hdr")));
+        QCOMPARE(win.settingsPanel()->page(), SettingsPanel::PicturePage);
+        QVERIFY(openSettingsPage(win, QStringLiteral("picture:audio-auto-gain")));
+        QCOMPARE(win.settingsPanel()->page(), SettingsPanel::DevicePage);
+        QScrollArea *area = win.settingsPanel()->pageArea(SettingsPanel::DevicePage);
+        ControlRow *row = win.settingsPanel()->row(Control::AudioAutoGain);
+        QTRY_VERIFY(area->viewport()->rect().contains(QRect(row->mapTo(area->viewport(), QPoint()), row->size())));
+        client.shutdown();
+    }
+
+    void fakeScenariosPlayOut_data()
+    {
+        QTest::addColumn<QString>("state");
+        for (const char *s : {"settings-pending", "settings-failures", "presets", "error"}) QTest::newRow(s) << QString::fromLatin1(s);
+    }
+    void fakeScenariosPlayOut()
+    {
+        QFETCH(QString, state);
+        auto b = std::make_unique<FakeBackend>(fakeOptions(state, 0));
+        FakeBackend *fake = b.get();
+        fake->setTruth(fakeTruth(state, fake->truth()));
+        prepareFake(state, *fake);
+        CameraClient client(std::move(b));
+        CameraController::Timing tm;
+        tm.connectedPollMs = 25;
+        tm.searchPollMs = 25;
+        tm.afterCommandMs = 5;
+        tm.settingIntervalScale = 0.1;
+        client.setControllerTiming(tm);
+        client.setHoldTimeoutMs(600);
+        QSignalSpy messages(&client, &CameraClient::message);
+        connect(&client, &CameraClient::connectionChanged, &client, [&](bool on) {
+            if (on) runFakeScenario(state, client, *fake);
+        });
+        client.start();
+        QTRY_VERIFY(client.isConnected());
+        if (state == QLatin1String("presets")) {
+            QTRY_COMPARE(client.cameraPresets().size(), 2);
+            QTRY_VERIFY(client.bootPosition().has_value());
+            QTRY_COMPARE(fake->truth().controls[size_t(Control::ExposureMode)], std::optional<int>(exposure::Manual));
+        } else if (state == QLatin1String("settings-failures")) {
+            QTRY_VERIFY(!client.isSupported(Control::Hue));
+            QTRY_VERIFY_WITH_TIMEOUT(messages.size() >= 2, 4000);  // the refusal and the error
+            QCOMPARE(fake->truth().controls[size_t(Control::FaceFocus)], std::optional<int>(1));
+        } else if (state == QLatin1String("settings-pending")) {
+            QTRY_COMPARE_WITH_TIMEOUT(fake->truth().controls[size_t(Control::ExposureCompensation)], std::optional<int>(3), 4000);
+            QTRY_VERIFY_WITH_TIMEOUT(client.cameraPresets().size() >= 1, 4000);
+        } else {
+            QTRY_VERIFY(messages.size() >= 1);
+        }
+        client.shutdown(8000);
     }
 
     void settingsChoice()
