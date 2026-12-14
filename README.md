@@ -1,10 +1,50 @@
-# obsbot-client
+# OBSBOT Tiny 2 Linux GUI
 
-A Qt 6 desktop client for the OBSBOT Tiny 2 webcam on Linux: live preview,
-tracking on/off and framing, gimbal aim, zoom, auto-zoom, field of view,
-sleep/wake, four saved positions, and a settings panel with every setting
-the camera reports, hold-to-move, its three preset slots and its start
-position. Red-and-black theme. English UI.
+An unofficial Qt 6 desktop client for the OBSBOT Tiny 2 webcam on Linux: live
+preview, AI tracking on/off and framing, gimbal aim and hold-to-move, zoom,
+field of view, sleep/wake, saved positions, and a settings panel for every
+setting the camera reports (exposure, white balance, HDR, focus, gestures,
+voice commands, the camera's own presets and start position, boot mode,
+auto-sleep and more).
+
+![Main view](docs/screenshots/main.png)
+
+| Picture settings | Movement and presets |
+|---|---|
+| ![Picture settings](docs/screenshots/picture.png) | ![Movement](docs/screenshots/movement.png) |
+
+Screenshots use the built-in simulated camera (`--fake-camera`).
+
+What it is built around:
+
+* **It never freezes.** Every camera call runs off the UI thread; drags are
+  coalesced; the window is up before the camera is found; plug and unplug are
+  followed live.
+* **It shows what the camera says, not what was asked for.** A requested value
+  looks pending until the camera reads it back, and a refusal is reported in
+  plain words next to the control.
+* **It never changes the camera behind your back.** Connecting only reads.
+* **The gimbal cannot run away.** Hold-to-move only ever gives the camera a
+  target a quarter of a second ahead, so if the app dies the camera stops.
+* **It is tested.** 15 test programs against a simulated camera, a hardware
+  smoke test, and coverage that counts every source file.
+
+Status: written for and tested on one Tiny 2 (firmware 6.0.10.1) on Arch Linux
+under Wayland. Tiny 2 Lite, Tiny SE and other models are not supported yet.
+Firmware update, virtual camera and gamepad control are not included.
+
+This project is not affiliated with or endorsed by OBSBOT (Remo Tech).
+
+## Requirements
+
+* Qt 6.4 or newer (Widgets, Multimedia, Network, Test), CMake 3.21 or newer, a C++17 compiler.
+* The OBSBOT SDK for Linux (`libdev`, version 2.1.0). It is OBSBOT's
+  proprietary library and is **not** included here or redistributable by this
+  project: request it from OBSBOT. Unpack it so that `sdk/include/dev/devs.hpp`
+  and `sdk/linux/x86_64-release/libdev.so` exist, either as `./sdk` in this
+  checkout or anywhere else with `-DOBSBOT_SDK_DIR=/path/to/sdk`.
+* Access to the camera's device nodes. On a systemd desktop the logged-in user
+  already has it; no udev rule or `video` group is needed.
 
 ## Build and run
 
@@ -13,8 +53,13 @@ cmake -S . -B build && cmake --build build -j
 ./build/obsbot-client
 ```
 
-The vendor SDK is used from `../obsbot-linux/sdk` (override with
-`-DOBSBOT_SDK_DIR=...`). `-DOBSBOT_WITH_SDK=OFF` builds a fake-camera-only app.
+Without the SDK, `-DOBSBOT_WITH_SDK=OFF` builds an app that only drives the
+simulated camera, which is enough to try the interface and run the tests:
+
+```sh
+cmake -S . -B build -DOBSBOT_WITH_SDK=OFF && cmake --build build -j
+./build/obsbot-client --fake-camera
+```
 
 Useful flags (`--help` lists all):
 
@@ -331,3 +376,25 @@ Other:
 * `DeviceInfo::name` (the camera's name, e.g. `OBSBOT_XXXXXXXXXXXXXX`).
 * `app::InstanceChannel`, `app::raiseWindow()`, `app::preferSoftwareVideo()`
   (`src/app/AppSupport.h`).
+
+## Credits
+
+[batatrax/obsbot-linux](https://github.com/batatrax/obsbot-linux) was the
+reference for which OBSBOT SDK calls work on Linux with Tiny-series cameras.
+This client shares no code with it and has a different design.
+
+## License
+
+Copyright (C) 2026 The Landlocked Albatross.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It comes with no warranty. See [LICENSE](LICENSE).
+
+Additional permission under GNU GPL version 3 section 7: if you modify this
+program, or any covered work, by linking or combining it with the OBSBOT SDK
+(`libdev`) or a modified version of that library, the licensors of this
+program grant you additional permission to convey the resulting work. The
+OBSBOT SDK itself is not covered by this license and remains under OBSBOT's
+own terms.

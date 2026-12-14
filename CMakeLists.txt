@@ -64,7 +64,14 @@ endif()
 
 # ---- SDK backend -------------------------------------------------------------
 if(OBSBOT_WITH_SDK)
-    set(OBSBOT_SDK_DIR "${PROJECT_SOURCE_DIR}/../obsbot-linux/sdk" CACHE PATH
+    # The SDK is not part of this repository. Looked for in ./sdk first, then
+    # beside the checkout (../obsbot-linux/sdk).
+    if(EXISTS "${PROJECT_SOURCE_DIR}/sdk/include/dev/devs.hpp")
+        set(_obsbot_sdk_default "${PROJECT_SOURCE_DIR}/sdk")
+    else()
+        set(_obsbot_sdk_default "${PROJECT_SOURCE_DIR}/../obsbot-linux/sdk")
+    endif()
+    set(OBSBOT_SDK_DIR "${_obsbot_sdk_default}" CACHE PATH
         "OBSBOT SDK folder (contains include/ and linux/<arch>-release/)")
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
         set(OBSBOT_SDK_LIBDIR "${OBSBOT_SDK_DIR}/linux/arm64-release")
