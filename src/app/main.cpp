@@ -33,6 +33,13 @@ void onSignal(int) { g_quitRequested = true; }
 
 int main(int argc, char **argv)
 {
+    // A closed terminal (SIGHUP) ends the app like kill does: in order, so a
+    // held move is stopped rather than left to its last target. Installed
+    // first, so a signal during start-up is not fatal either; it is acted on
+    // once the window is up.
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    std::signal(SIGHUP, onSignal);
     app::preferSoftwareVideo();  // before Qt Multimedia loads (see AppSupport.h)
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("obsbot-client"));
@@ -126,11 +133,6 @@ int main(int argc, char **argv)
         });
     }
 
-    // A closed terminal (SIGHUP) ends the app like kill does: in order, so a
-    // held move is stopped rather than left to its last target.
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
-    std::signal(SIGHUP, onSignal);
     QTimer signalPoll;
     QObject::connect(&signalPoll, &QTimer::timeout, &app, [&window]() {
         if (g_quitRequested) window.close();

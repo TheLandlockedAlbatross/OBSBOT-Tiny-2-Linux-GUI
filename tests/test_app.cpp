@@ -328,13 +328,16 @@ private slots:
     void signalsCloseTheAppInOrder_data()
     {
         QTest::addColumn<int>("sig");
-        QTest::newRow("SIGHUP") << int(SIGHUP);
-        QTest::newRow("SIGTERM") << int(SIGTERM);
-        QTest::newRow("SIGINT") << int(SIGINT);
+        QTest::addColumn<int>("afterMs");
+        QTest::newRow("SIGHUP") << int(SIGHUP) << 1500;  // up and connected to the simulated camera
+        QTest::newRow("SIGTERM") << int(SIGTERM) << 1500;
+        QTest::newRow("SIGINT") << int(SIGINT) << 1500;
+        QTest::newRow("SIGHUP during start-up") << int(SIGHUP) << 50;
     }
     void signalsCloseTheAppInOrder()
     {
         QFETCH(int, sig);
+        QFETCH(int, afterMs);
         QTemporaryDir dir;
         QProcess p;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -344,7 +347,7 @@ private slots:
         p.start(QStringLiteral(OBSBOT_CLIENT_BIN),
                 {QStringLiteral("--fake-camera"), QStringLiteral("--settings"), dir.filePath(QStringLiteral("s.ini"))});
         QVERIFY(p.waitForStarted());
-        QTest::qWait(1500);  // up and connected to the simulated camera
+        QTest::qWait(afterMs);
         QCOMPARE(p.state(), QProcess::Running);
         ::kill(pid_t(p.processId()), sig);
         QVERIFY(p.waitForFinished(5000));
