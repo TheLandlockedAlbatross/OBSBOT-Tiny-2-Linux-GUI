@@ -2,6 +2,7 @@
 
 #include <QMutexLocker>
 #include <QThread>
+#include <algorithm>
 
 namespace obsbot {
 
@@ -19,6 +20,11 @@ static CameraState defaultTruth()
     s.yaw = 12.0;
     s.pitch = -6.0;
     s.autoSleepSeconds = 0;
+    s.info.name = QStringLiteral("OBSBOT_FAKE00000000001");
+    for (Control c : allControls()) s.controls[size_t(c)] = controlSpec(c).def;
+    s.controls[size_t(Control::BootMode)] = int(TrackMode::Off);
+    s.bootPosition = GimbalPosition{};
+    s.cameraPresets = QList<CameraPreset>{};
     return s;
 }
 
@@ -27,6 +33,48 @@ FakeBackend::FakeBackend() : FakeBackend(Options{}) {}
 FakeBackend::FakeBackend(Options opts) : m_opts(opts), m_truth(defaultTruth())
 {
     m_clock.start();
+    for (Control c : allControls()) m_caps[size_t(c)] = defaultCaps(c);
+}
+
+void FakeBackend::setCaps(Control c, const ControlCaps &caps)
+{
+    QMutexLocker l(&m_mutex);
+    m_caps[size_t(c)] = caps;
+}
+
+void FakeBackend::ignoreControl(Control c, bool ignore)
+{
+    QMutexLocker l(&m_mutex);
+    m_ignored.set(size_t(c), ignore);
+}
+
+void FakeBackend::setControlTruth(Control c, int value)
+{
+    QMutexLocker l(&m_mutex);
+    m_truth.controls[size_t(c)] = value;
+}
+
+double FakeBackend::yawSpeed() const
+{
+    QMutexLocker l(&m_mutex);
+    return m_yawSpeed;
+}
+
+double FakeBackend::pitchSpeed() const
+{
+    QMutexLocker l(&m_mutex);
+    return m_pitchSpeed;
+}
+
+void FakeBackend::integrateSpeedLocked()
+{
+    const qint64 now = m_clock.elapsed();
+    const double dt = (now - m_speedSince) / 1000.0;
+    m_speedSince = now;
+    if (m_yawSpeed == 0.0 && m_pitchSpeed == 0.0) return;
+    // The real gimbal stops at its mechanical ends, not at the app's limits.
+    m_truth.yaw = std::clamp(m_truth.yaw + m_yawSpeed * dt, kYawMin, kYawMax);
+    m_truth.pitch = std::clamp(m_truth.pitch + m_pitchSpeed * dt, -90.0, 90.0);
 }
 
 void FakeBackend::delay() const
@@ -166,6 +214,10 @@ Result FakeBackend::readStatus(CameraState &state)
     state.fovReported = m_opts.reportsFov;
     if (m_opts.reportsFov) state.fov = m_truth.fov;
     state.autoSleepSeconds = m_truth.autoSleepSeconds;
+    // Like the SDK: these settings come with the status block.
+    const ControlSet fromStatus = controlsFrom(ControlSource::SdkStatus);
+    for (int i = 0; i < kControlCount; ++i)
+        if (fromStatus.test(size_t(i)) && m_caps[size_t(i)].readable) state.controls[size_t(i)] = m_truth.controls[size_t(i)];
     return Result::success();
 }
 
@@ -175,6 +227,7 @@ Result FakeBackend::readGimbal(double &yaw, double &pitch)
     QMutexLocker l(&m_mutex);
     if (!visibleLocked()) return Result::failure(-1, QStringLiteral("unplugged"));
     if (m_failReads) return Result::failure(-3, QStringLiteral("read timeout"));
+    integrateSpeedLocked();
     yaw = m_truth.yaw;
     pitch = m_truth.pitch;
     return Result::success();
@@ -218,7 +271,10 @@ Result FakeBackend::setZoom(double zoom)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setZoom:%1").arg(zoom, 0, 'f', 2), true);
-    if (r.ok) m_truth.zoom = clampZoom(zoom);
+    if (r.ok) {
+        m_truth.zoom = clampZoom(zoom);
+        if (m_opts.fovIsCrop) m_truth.fov = fovForZoom(m_truth.zoom);
+    }
     return r;
 }
 
@@ -236,7 +292,10 @@ Result FakeBackend::setFov(Fov fov)
     delay();
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setFov:%1").arg(fovLabel(fov)), true);
-    if (r.ok) m_truth.fov = fov;
+    if (r.ok) {
+        m_truth.fov = fov;
+        if (m_opts.fovIsCrop) m_truth.zoom = zoomForFov(fov);
+    }
     return r;
 }
 
@@ -270,6 +329,165 @@ Result FakeBackend::setAwake(bool awake)
     QMutexLocker l(&m_mutex);
     Result r = setterPrologue(QStringLiteral("setAwake:%1").arg(awake), false);
     if (r.ok) m_truth.run = awake ? RunState::Awake : RunState::Asleep;
+    return r;
+}
+
+void FakeBackend::readCapabilities(ControlCapsArray &caps)
+{
+    QMutexLocker l(&m_mutex);
+    caps = m_caps;
+}
+
+Result FakeBackend::readControls(const ControlSet &which, CameraState &state)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    if (!visibleLocked()) return Result::failure(-1, QStringLiteral("unplugged"));
+    if (m_failReads) return Result::failure(-3, QStringLiteral("read timeout"));
+    for (int i = 0; i < kControlCount; ++i)
+        if (which.test(size_t(i)) && m_caps[size_t(i)].supported && m_caps[size_t(i)].readable)
+            state.controls[size_t(i)] = m_truth.controls[size_t(i)];
+    return Result::success();
+}
+
+Result FakeBackend::setControl(Control c, int value)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("setControl:%1=%2").arg(controlSpec(c).key).arg(value), false);
+    if (!r.ok) return r;
+    const ControlCaps &k = m_caps[size_t(c)];
+    if (!k.supported || !k.writable) return Result::unsupported();
+    if (!m_ignored.test(size_t(c))) m_truth.controls[size_t(c)] = value;
+    return r;
+}
+
+Result FakeBackend::gimbalSpeed(double yawSpeed, double pitchSpeed)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("gimbalSpeed:%1,%2").arg(yawSpeed, 0, 'f', 1).arg(pitchSpeed, 0, 'f', 1), true);
+    if (!r.ok) return r;
+    integrateSpeedLocked();
+    m_yawSpeed = yawSpeed;
+    m_pitchSpeed = pitchSpeed;
+    return r;
+}
+
+Result FakeBackend::gimbalStop()
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("gimbalStop"), false);
+    if (!r.ok) return r;
+    integrateSpeedLocked();
+    m_yawSpeed = 0;
+    m_pitchSpeed = 0;
+    return r;
+}
+
+Result FakeBackend::readCameraPresets(QList<CameraPreset> &out)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    if (!visibleLocked()) return Result::failure(-1, QStringLiteral("unplugged"));
+    out = m_presets;
+    return Result::success();
+}
+
+Result FakeBackend::storeCameraPreset(const CameraPreset &p)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("storePreset:%1:%2").arg(p.id).arg(p.name), false);
+    if (!r.ok) return r;
+    if (p.id < 0 || p.id >= kCameraPresetSlots) return Result::failure(-2, QStringLiteral("bad slot"));
+    for (auto &e : m_presets) {
+        if (e.id == p.id) {
+            e = p;
+            return r;
+        }
+    }
+    m_presets.append(p);
+    std::sort(m_presets.begin(), m_presets.end(), [](const CameraPreset &a, const CameraPreset &b) { return a.id < b.id; });
+    return r;
+}
+
+Result FakeBackend::deleteCameraPreset(int id)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("deletePreset:%1").arg(id), false);
+    if (!r.ok) return r;
+    m_presets.removeIf([id](const CameraPreset &p) { return p.id == id; });
+    return r;
+}
+
+Result FakeBackend::renameCameraPreset(int id, const QString &name)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("renamePreset:%1:%2").arg(id).arg(name), false);
+    if (!r.ok) return r;
+    for (auto &e : m_presets)
+        if (e.id == id) e.name = name;
+    return r;
+}
+
+Result FakeBackend::gotoCameraPreset(int id)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("gotoPreset:%1").arg(id), true);
+    if (!r.ok) return r;
+    for (const auto &e : m_presets) {
+        if (e.id == id) {
+            m_truth.yaw = e.position.yaw;
+            m_truth.pitch = e.position.pitch;
+            m_truth.zoom = e.position.zoom;
+            return r;
+        }
+    }
+    return Result::failure(-2, QStringLiteral("no such preset"));
+}
+
+Result FakeBackend::readBootPosition(GimbalPosition &out)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    if (!visibleLocked()) return Result::failure(-1, QStringLiteral("unplugged"));
+    out = m_truth.bootPosition.value_or(GimbalPosition{});
+    return Result::success();
+}
+
+Result FakeBackend::setBootPosition(const GimbalPosition &p)
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("setBootPosition:%1,%2,%3").arg(p.yaw, 0, 'f', 1).arg(p.pitch, 0, 'f', 1).arg(p.zoom, 0, 'f', 2), false);
+    if (r.ok) m_truth.bootPosition = p;
+    return r;
+}
+
+Result FakeBackend::gotoBootPosition()
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("gotoBootPosition"), true);
+    if (!r.ok) return r;
+    const GimbalPosition p = m_truth.bootPosition.value_or(GimbalPosition{});
+    m_truth.yaw = p.yaw;
+    m_truth.pitch = p.pitch;
+    m_truth.zoom = p.zoom;
+    return r;
+}
+
+Result FakeBackend::resetBootPosition()
+{
+    delay();
+    QMutexLocker l(&m_mutex);
+    Result r = setterPrologue(QStringLiteral("resetBootPosition"), false);
+    if (r.ok) m_truth.bootPosition = GimbalPosition{};
     return r;
 }
 

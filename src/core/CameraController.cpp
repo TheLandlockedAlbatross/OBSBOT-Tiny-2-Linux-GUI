@@ -27,6 +27,11 @@ void CameraController::start()
         m_quick = new QTimer(this);
         m_quick->setSingleShot(true);
         connect(m_quick, &QTimer::timeout, this, &CameraController::pollNow);
+        m_deadman = new QTimer(this);
+        m_deadman->setSingleShot(true);
+        connect(m_deadman, &QTimer::timeout, this, [this]() { stopSpeed(true, false); });
+        m_guard = new QTimer(this);
+        connect(m_guard, &QTimer::timeout, this, &CameraController::speedGuard);
     }
 
     // The backend calls this from its own thread. The relay is cleared in
@@ -49,6 +54,7 @@ void CameraController::stop()
     m_relay->clear();  // waits for an event being delivered right now
     if (m_timer) m_timer->stop();
     if (m_quick) m_quick->stop();
+    if (m_speedActive && m_state.connected) stopSpeed(false, false);
     m_backend->stop();
 }
 
@@ -67,6 +73,9 @@ void CameraController::publish(const CameraState &s)
 void CameraController::lose(bool unresponsive, const DeviceInfo &info)
 {
     m_failures = 0;
+    m_speedActive = false;
+    if (m_deadman) m_deadman->stop();
+    if (m_guard) m_guard->stop();
     CameraState s;
     s.unresponsive = unresponsive;
     if (unresponsive) s.info = info;
@@ -91,6 +100,7 @@ void CameraController::pollNow()
         CameraState s;
         s.connected = true;
         s.info = *info;
+        m_backend->readCapabilities(s.caps);
         // Only a camera that answers counts as connected; one that is found
         // but keeps failing reads is reported as such, without flapping.
         if (!readInto(s)) {
@@ -104,6 +114,10 @@ void CameraController::pollNow()
             return;
         }
         m_failures = 0;
+        // Everything else is read once now; only reads, never a write.
+        m_backend->readControls(allControlSet(), s);
+        readExtras(s, true, true);
+        m_pollsSinceSettings = 0;
         m_timer->start(m_timing.connectedPollMs);
         publish(s);
         emit pollCompleted(true);
@@ -115,6 +129,12 @@ void CameraController::pollNow()
     const bool ok = readInto(s);
     if (ok) {
         m_failures = 0;
+        if (++m_pollsSinceSettings >= m_timing.settingsEveryPolls) {
+            m_pollsSinceSettings = 0;
+            // Status-block settings came with readStatus; slow ones are only
+            // read on connect and after they change.
+            m_backend->readControls(allControlSet() & ~controlsFrom(ControlSource::SdkStatus) & ~slowControls(), s);
+        }
         publish(s);
     } else if (++m_failures >= m_timing.failuresBeforeLost) {
         lose(true, m_state.info);
@@ -148,57 +168,181 @@ Result CameraController::run(const Command &cmd)
     case Command::SetAutoZoom: return m_backend->setAutoZoom(cmd.flag);
     case Command::SetFov: return m_backend->setFov(cmd.fov);
     case Command::Aim:
-    case Command::Recentre: {
+    case Command::Recentre:
+    case Command::GimbalSpeed:
+    case Command::PresetGoto:
+    case Command::BootPosGoto: {
         if (cmd.stopTrackingFirst) {
             Result off = m_backend->setTrackMode(TrackMode::Off);
             if (!off.ok) return off;
         }
-        return cmd.kind == Command::Aim ? m_backend->aim(clampYaw(cmd.value), clampPitch(cmd.value2))
-                                        : m_backend->recentre();
+        if (m_speedActive && cmd.kind != Command::GimbalSpeed) stopSpeed(false, false);
+        switch (cmd.kind) {
+        case Command::Aim: return m_backend->aim(clampYaw(cmd.value), clampPitch(cmd.value2));
+        case Command::Recentre: return m_backend->recentre();
+        case Command::GimbalSpeed: return runSpeed(cmd);
+        case Command::PresetGoto: return m_backend->gotoCameraPreset(cmd.intValue);
+        default: return m_backend->gotoBootPosition();
+        }
+    }
+    case Command::GimbalStop: {
+        const bool was = m_speedActive;
+        m_speedActive = false;
+        m_deadman->stop();
+        m_guard->stop();
+        Result r = m_backend->gimbalStop();
+        // Nothing was moving: stopping is not worth an error.
+        return was ? r : Result::success();
     }
     case Command::SetAwake: return m_backend->setAwake(cmd.flag);
+    case Command::SetControl: {
+        const int i = int(cmd.control);
+        if (i < 0 || i >= kControlCount) return Result::unsupported();
+        const ControlCaps &caps = m_state.caps[size_t(i)];
+        if (!caps.supported || !caps.writable) return Result::unsupported();
+        const auto v = normaliseControlValue(cmd.control, cmd.intValue, caps);
+        if (!v) return Result::failure(-5, QStringLiteral("value out of range"));
+        return m_backend->setControl(cmd.control, *v);
+    }
+    case Command::PresetStore:
+        return m_backend->storeCameraPreset(
+            {cmd.intValue, cmd.text, {clampYaw(cmd.value), clampPitch(cmd.value2), clampZoom(cmd.value3)}});
+    case Command::PresetDelete: return m_backend->deleteCameraPreset(cmd.intValue);
+    case Command::PresetRename: return m_backend->renameCameraPreset(cmd.intValue, cmd.text);
+    case Command::BootPosSet:
+        return m_backend->setBootPosition({clampYaw(cmd.value), clampPitch(cmd.value2), clampZoom(cmd.value3)});
+    case Command::BootPosReset: return m_backend->resetBootPosition();
     case Command::Refresh: break;  // handled in execute()
     }
     return Result::success();
 }
 
+Result CameraController::runSpeed(const Command &cmd)
+{
+    const double yaw = clampGimbalSpeed(cmd.value);
+    double pitch = clampGimbalSpeed(cmd.value2);
+    if (yaw == 0.0 && pitch == 0.0) {
+        const bool was = m_speedActive;
+        m_speedActive = false;
+        m_deadman->stop();
+        m_guard->stop();
+        Result r = m_backend->gimbalStop();
+        return was ? r : Result::success();
+    }
+    // Never tilt down past the limit by hand (further down is the camera's
+    // sleep gesture).
+    if (pitch > 0 && m_state.gimbalKnown && m_state.pitch >= kPitchMax) pitch = 0.0;
+    if (yaw == 0.0 && pitch == 0.0) {
+        emit gimbalSpeedStopped(true);
+        return Result::success();
+    }
+    Result r = m_backend->gimbalSpeed(yaw, pitch);
+    if (!r.ok) return r;
+    m_speedActive = true;
+    m_speedPitch = pitch;
+    m_deadman->start(m_timing.speedDeadmanMs);
+    if (pitch > 0) m_guard->start(m_timing.speedGuardMs);
+    else m_guard->stop();
+    return r;
+}
+
+void CameraController::stopSpeed(bool notify, bool atLimit)
+{
+    if (!m_speedActive) return;
+    m_speedActive = false;
+    if (m_deadman) m_deadman->stop();
+    if (m_guard) m_guard->stop();
+    m_backend->gimbalStop();
+    if (notify) emit gimbalSpeedStopped(atLimit);
+    scheduleQuickPoll();
+}
+
+void CameraController::speedGuard()
+{
+    if (!m_speedActive || m_speedPitch <= 0) {
+        m_guard->stop();
+        return;
+    }
+    double yaw = 0, pitch = 0;
+    if (!m_backend->readGimbal(yaw, pitch).ok) return;
+    // Stop a little early: the gimbal moves on while the stop travels.
+    const double margin = m_speedPitch * m_timing.speedGuardMs / 1000.0;
+    if (pitch + margin >= kPitchMax) stopSpeed(true, true);
+}
+
+void CameraController::readExtras(CameraState &s, bool presets, bool boot)
+{
+    if (presets) {
+        QList<CameraPreset> list;
+        if (m_backend->readCameraPresets(list).ok) s.cameraPresets = list;
+    }
+    if (boot) {
+        GimbalPosition p;
+        if (m_backend->readBootPosition(p).ok) s.bootPosition = p;
+    }
+}
+
+void CameraController::afterCommand(const Command &cmd, const Result &r, CameraState &s)
+{
+    if (r.ok) {
+        // Fields the camera does not report: remember what we set.
+        if (cmd.kind == Command::SetAutoZoom) s.autoZoom = cmd.flag;
+        if (cmd.kind == Command::SetFov && !s.fovReported) s.fov = cmd.fov;
+    }
+    // Read back what the command touched, right away, so the UI can confirm
+    // it (or see that the camera did not take it).
+    switch (cmd.kind) {
+    case Command::SetControl:
+        if (int(cmd.control) >= 0 && int(cmd.control) < kControlCount) {
+            ControlSet which;
+            which.set(size_t(cmd.control));
+            m_backend->readControls(which, s);
+        }
+        break;
+    case Command::PresetStore:
+    case Command::PresetDelete:
+    case Command::PresetRename: readExtras(s, true, false); break;
+    case Command::BootPosSet:
+    case Command::BootPosReset: readExtras(s, false, true); break;
+    default: break;
+    }
+}
+
 void CameraController::execute(const Command &cmd)
 {
     if (!m_running) {
-        emit commandFinished(cmd, false, QStringLiteral("The app is shutting down."));
+        emit commandFinished(cmd, false, QStringLiteral("The app is shutting down."), -1);
         return;
     }
     if (cmd.kind == Command::Refresh) {
         pollNow();
-        emit commandFinished(cmd, true, {});
+        emit commandFinished(cmd, true, {}, 0);
         return;
     }
     if (!m_state.connected) {
-        emit commandFinished(cmd, false, describeFailure(cmd, Result::failure(-1), m_state));
+        emit commandFinished(cmd, false, describeFailure(cmd, Result::failure(-1), m_state), -1);
         return;
     }
 
     Result r = run(cmd);
-    if (!r.ok && !m_backend->findDevice()) {
+    if (!r.ok && r.code != kUnsupportedCode && !m_backend->findDevice()) {
         // Unplugged while the command ran: say that, not "try again".
         lose();
-    } else if (r.ok) {
-        // Fields the camera does not report: remember what we set.
+    } else {
         CameraState s = m_state;
-        if (cmd.kind == Command::SetAutoZoom) s.autoZoom = cmd.flag;
-        if (cmd.kind == Command::SetFov && !s.fovReported) s.fov = cmd.fov;
+        afterCommand(cmd, r, s);
         publish(s);
     }
     m_backend->requestFreshStatus();
     scheduleQuickPoll();
-    emit commandFinished(cmd, r.ok, r.ok ? QString() : describeFailure(cmd, r, m_state));
+    emit commandFinished(cmd, r.ok, r.ok ? QString() : describeFailure(cmd, r, m_state), r.ok ? 0 : r.code);
 }
 
 QString CameraController::describeFailure(const Command &cmd, const Result &r, const CameraState &state)
 {
     if (!state.connected)
         return QStringLiteral("No camera is connected. Plug the OBSBOT in by USB; it is found automatically.");
-    if (state.run == RunState::Asleep && cmd.kind != Command::SetAwake)
+    if (state.run == RunState::Asleep && cmd.kind != Command::SetAwake && cmd.kind != Command::SetControl)
         return QStringLiteral("The camera is asleep. Wake it (press S) and try again.");
 
     QString what;
@@ -217,7 +361,21 @@ QString CameraController::describeFailure(const Command &cmd, const Result &r, c
         what = cmd.flag ? QStringLiteral("The camera did not wake up.") : QStringLiteral("The camera did not go to sleep.");
         break;
     case Command::Refresh: what = QStringLiteral("Could not read the camera."); break;
+    case Command::SetControl:
+        what = QStringLiteral("The camera did not change %1.").arg(controlSpec(cmd.control).label.toLower());
+        break;
+    case Command::GimbalSpeed: what = QStringLiteral("The camera did not move."); break;
+    case Command::GimbalStop: what = QStringLiteral("The camera did not stop moving."); break;
+    case Command::PresetStore: what = QStringLiteral("The camera did not save the position."); break;
+    case Command::PresetDelete: what = QStringLiteral("The camera did not delete the position."); break;
+    case Command::PresetRename: what = QStringLiteral("The camera did not rename the position."); break;
+    case Command::PresetGoto: what = QStringLiteral("The camera did not go to the saved position."); break;
+    case Command::BootPosSet: what = QStringLiteral("The camera did not save its start position."); break;
+    case Command::BootPosGoto: what = QStringLiteral("The camera did not go to its start position."); break;
+    case Command::BootPosReset: what = QStringLiteral("The camera did not reset its start position."); break;
     }
+    if (r.code == kUnsupportedCode)
+        return what + QStringLiteral(" This camera does not support that.");
 
     QString why;
     switch (r.code) {

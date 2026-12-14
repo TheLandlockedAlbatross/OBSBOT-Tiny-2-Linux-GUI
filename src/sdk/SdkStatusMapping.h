@@ -10,9 +10,37 @@
 
 namespace obsbot::sdk {
 
-// Fill run state, tracking mode, zoom, fov and auto-sleep from a Tiny-family
-// status block.
+// Fill run state, tracking mode, zoom, fov, auto-sleep and the settings that
+// come with the status block (Controls.h, ControlSource::SdkStatus) from a
+// Tiny-family status block.
 void applyTinyStatus(const Device::CameraStatus &st, CameraState &out);
+// Fill the settings in `which` that the AI status block reports.
+void applyAiStatus(const Device::AiStatus &ai, const ControlSet &which, ControlValues &out);
+// Capability flags of a Tiny 2 for the settings the SDK drives (V4L2 ones
+// are left alone).
+void tiny2SdkCaps(ControlCapsArray &caps);
+
+// The boot mode byte: AI mode in the high nibble, sub-mode in the low one
+// (measured: Off 0x00, Group 0x10, Full body 0x20, Upper body 0x21).
+TrackMode bootModeFromByte(int byte);
+int bootModeToByte(TrackMode m);
+
+// The SDK's speed call takes (pitch, pan) with pan positive turning toward
+// negative yaw (measured); the app uses the angle signs for both.
+struct SdkSpeed {
+    double pitch = 0.0;
+    double pan = 0.0;
+};
+SdkSpeed sdkGimbalSpeed(double yawSpeed, double pitchSpeed);
+
+// Preset position records.
+CameraPreset presetFromSdk(const Device::PresetPosInfo &p, const QString &name);
+Device::PresetPosInfo presetToSdk(const CameraPreset &p);
+GimbalPosition positionFromSdk(const Device::PresetPosInfo &p);
+// A name from a DevDataArray (bytes, not necessarily terminated).
+QString nameFromSdk(const Device::DevDataArray &a);
+// UTF-8, cut to kCameraPresetNameMax bytes on a character boundary.
+std::string nameToSdk(const QString &name);
 
 RunState runStateFromSdk(int devStatus);
 Fov fovFromSdk(int fov);  // Fov::Unknown when the camera does not report it

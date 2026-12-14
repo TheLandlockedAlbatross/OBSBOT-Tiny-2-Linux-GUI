@@ -10,6 +10,10 @@ double clampZoom(double x)
     if (std::isnan(x)) return kZoomMin;
     return std::clamp(x, kZoomMin, kZoomMax);
 }
+double clampGimbalSpeed(double d)
+{
+    return std::isnan(d) ? 0.0 : std::clamp(d, -kGimbalSpeedMax, kGimbalSpeedMax);
+}
 double clampYaw(double d) { return std::isnan(d) ? 0.0 : std::clamp(d, kYawMin, kYawMax); }
 double clampPitch(double d) { return std::isnan(d) ? 0.0 : std::clamp(d, kPitchMin, kPitchMax); }
 
@@ -140,6 +144,37 @@ Fov nextFov(Fov f)
     case Fov::Unknown: break;
     }
     return Fov::Wide86;
+}
+
+double zoomForFov(Fov f)
+{
+    // Measured on a Tiny 2 (firmware 6.0.10.1): status zoom 0 / 5 / 15 of 100.
+    switch (f) {
+    case Fov::Medium78: return zoomFromRatio(5);
+    case Fov::Narrow65: return zoomFromRatio(15);
+    case Fov::Wide86:
+    case Fov::Unknown: break;
+    }
+    return 1.0;
+}
+
+Fov fovForZoom(double zoom)
+{
+    for (Fov f : {Fov::Wide86, Fov::Medium78, Fov::Narrow65})
+        if (std::abs(zoom - zoomForFov(f)) < 0.015) return f;
+    return Fov::Unknown;
+}
+
+QString failureKindLabel(FailureKind k)
+{
+    switch (k) {
+    case FailureKind::Error: return QStringLiteral("error");
+    case FailureKind::Refused: return QStringLiteral("refused");
+    case FailureKind::Unsupported: return QStringLiteral("unsupported");
+    case FailureKind::Inactive: return QStringLiteral("inactive");
+    case FailureKind::NotReady: return QStringLiteral("not ready");
+    }
+    return {};
 }
 
 }  // namespace obsbot

@@ -23,6 +23,15 @@ public:
         int searchPollMs = 750;
         int afterCommandMs = 120;
         int failuresBeforeLost = 3;
+        // Settings (image, AI) are re-read every this many connected polls
+        // (they change rarely, and reading them costs camera round trips).
+        int settingsEveryPolls = 6;
+        // A gimbal speed move stops unless renewed within this time, so a
+        // stuck or closed UI never leaves the camera turning.
+        int speedDeadmanMs = 600;
+        // While a speed move runs, the tilt is checked this often against the
+        // downward limit (kPitchMax).
+        int speedGuardMs = 100;
     };
 
     explicit CameraController(std::unique_ptr<ICameraBackend> backend, QObject *parent = nullptr);
@@ -42,13 +51,18 @@ public slots:
 
 signals:
     void stateChanged(const obsbot::CameraState &state);
-    void commandFinished(const obsbot::Command &cmd, bool ok, const QString &error);
+    // `code` is the backend's result code (0 when ok; kUnsupportedCode when
+    // the camera does not have the feature).
+    void commandFinished(const obsbot::Command &cmd, bool ok, const QString &error, int code);
     // After every poll, whether or not anything changed: a heartbeat for the
     // UI thread, and the moment a fresh status read (ok) is available.
     void pollCompleted(bool ok);
     // A camera was plugged in or removed. Emitted from the backend's thread
     // as soon as the backend says so, even while this worker is busy.
     void deviceEvent(const QString &serial, bool added);
+    // A gimbal speed move was stopped by the worker: it was not renewed in
+    // time (atLimit false) or the camera reached the downward tilt limit.
+    void gimbalSpeedStopped(bool atLimit);
 
 private:
     void onDevicesChanged();
@@ -57,13 +71,23 @@ private:
     void publish(const CameraState &s);
     void scheduleQuickPoll();
     Result run(const Command &cmd);
+    Result runSpeed(const Command &cmd);
+    void stopSpeed(bool notify, bool atLimit);
+    void speedGuard();
+    void readExtras(CameraState &s, bool presets, bool boot);
+    void afterCommand(const Command &cmd, const Result &r, CameraState &s);
 
     std::unique_ptr<ICameraBackend> m_backend;
     Timing m_timing;
     QTimer *m_timer = nullptr;
     QTimer *m_quick = nullptr;
+    QTimer *m_deadman = nullptr;
+    QTimer *m_guard = nullptr;
     CameraState m_state;
     int m_failures = 0;
+    int m_pollsSinceSettings = 0;
+    bool m_speedActive = false;
+    double m_speedPitch = 0.0;
     bool m_running = false;
     std::shared_ptr<DeviceEventRelay> m_relay;
 };

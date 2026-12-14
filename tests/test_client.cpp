@@ -86,8 +86,10 @@ private slots:
         r.client->setFov(Fov::Medium78);
         r.client->setAwake(true);
         QVERIFY2(t.elapsed() < 100, qPrintable(QString::number(t.elapsed())));
-        // Optimistic: the UI already shows what was asked for.
-        QCOMPARE(r.client->state().zoom, 1.0 + 39 * 0.05);
+        // Optimistic: the UI already shows what was asked for. The field of
+        // view was asked for last, and the camera reports it as zoom.
+        QCOMPARE(r.client->state().zoom, zoomForFov(Fov::Medium78));
+        QCOMPARE(r.client->requestedState().fov, Fov::Medium78);
         QCOMPARE(r.client->state().mode, TrackMode::Group);
         QVERIFY(r.client->isPending(CameraClient::FieldZoom));
         QVERIFY(r.client->isPending(CameraClient::FieldMode));
@@ -300,8 +302,11 @@ private slots:
         r.client->cycleFov();
         QTRY_COMPARE(r.client->deviceState().fov, Fov::Medium78);
         r.client->setFov(Fov::Unknown);  // ignored
+        // 78° reads as zoom 1.15x; a step goes on from there.
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldZoom));
+        QCOMPARE(r.client->state().zoom, zoomForFov(Fov::Medium78));
         r.client->stepZoom(0.5);
-        QTRY_VERIFY(std::abs(r.fake->truth().zoom - 1.9) < 1e-9);
+        QTRY_VERIFY(std::abs(r.fake->truth().zoom - (zoomForFov(Fov::Medium78) + 0.5)) < 1e-9);
         // refresh() re-reads at once: a change made behind the app's back shows up.
         CameraState t = r.fake->truth();
         t.zoom = 3.3;

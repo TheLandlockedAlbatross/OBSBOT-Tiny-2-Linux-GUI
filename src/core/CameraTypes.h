@@ -2,6 +2,9 @@
 // Plain value types describing the camera. No SDK types leak past this point:
 // backends translate SDK structs into these, and the UI only sees these.
 
+#include "Controls.h"
+
+#include <QList>
 #include <QMetaType>
 #include <QString>
 #include <optional>
@@ -33,7 +36,35 @@ struct DeviceInfo {
     QString model;     // e.g. "OBSBOT Tiny 2"
     QString firmware;  // e.g. "6.0.10.1"
     QString serial;
+    QString name;      // the camera's own name, e.g. "OBSBOT_XXXXXXXXXXXXXX" (read only on a Tiny 2)
     bool operator==(const DeviceInfo &) const = default;
+};
+
+// A gimbal position with zoom: the camera's boot position and its own presets.
+struct GimbalPosition {
+    double yaw = 0.0;    // degrees, same convention as CameraState::yaw
+    double pitch = 0.0;  // degrees, positive looks down
+    double zoom = 1.0;   // 1.0 .. 4.0
+    bool operator==(const GimbalPosition &) const = default;
+};
+
+// A preset position stored in the camera itself (not the app's PresetStore).
+struct CameraPreset {
+    int id = 0;          // the camera's slot number, 0 .. kCameraPresetSlots-1
+    QString name;
+    GimbalPosition position;
+    bool operator==(const CameraPreset &) const = default;
+};
+inline constexpr int kCameraPresetSlots = 3;
+inline constexpr int kCameraPresetNameMax = 63;  // bytes of UTF-8
+
+// Why a request did not end with the camera showing the requested value.
+enum class FailureKind {
+    Error,        // the camera answered the command with an error or not at all
+    Refused,      // the command was accepted but the camera's value did not change
+    Unsupported,  // this camera does not have the feature
+    Inactive,     // an automatic setting is on, so this one has no effect
+    NotReady,     // no camera, asleep, or not answering: nothing was sent
 };
 
 struct CameraState {
@@ -64,6 +95,13 @@ struct CameraState {
     // reads, so it is not treated as connected.
     bool unresponsive = false;
 
+    // ---- settings (see Controls.h) ----
+    ControlCapsArray caps{};   // what this camera supports; all unsupported until connected
+    ControlValues controls{};  // last values read back; nothing = not read (yet)
+    // The camera's own presets and boot position; nothing = not read (yet).
+    std::optional<QList<CameraPreset>> cameraPresets;
+    std::optional<GimbalPosition> bootPosition;
+
     bool operator==(const CameraState &) const = default;
 };
 
@@ -77,7 +115,12 @@ inline constexpr double kPitchMin = -90.0;  // straight up
 // gesture, so manual aim stops well short of that.
 inline constexpr double kPitchMax = 55.0;
 
+// Manual gimbal speed, degrees per second (the camera accepts more; this
+// keeps hand control controllable).
+inline constexpr double kGimbalSpeedMax = 60.0;
+
 double clampZoom(double x);
+double clampGimbalSpeed(double degPerSec);
 double clampYaw(double deg);
 double clampPitch(double deg);
 
@@ -110,9 +153,19 @@ QString trackModeLabel(TrackMode m);
 QString runStateLabel(RunState r);
 QString fovLabel(Fov f);
 Fov nextFov(Fov f);
+QString failureKindLabel(FailureKind k);
+
+// A narrower field of view is a crop, and the Tiny 2 reports it as zoom: after
+// choosing 65° it reads zoom 1.45x (78°: 1.15x, 86°: 1x), and choosing a zoom
+// makes it report no field of view. zoomForFov is the zoom the camera reports
+// for a field of view; fovForZoom the field of view a reported zoom stands
+// for, or Unknown if none.
+double zoomForFov(Fov f);
+Fov fovForZoom(double zoom);
 
 }  // namespace obsbot
 
 Q_DECLARE_METATYPE(obsbot::CameraState)
 Q_DECLARE_METATYPE(obsbot::TrackMode)
 Q_DECLARE_METATYPE(obsbot::Fov)
+Q_DECLARE_METATYPE(obsbot::FailureKind)

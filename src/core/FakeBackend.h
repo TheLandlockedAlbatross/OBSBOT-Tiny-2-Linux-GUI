@@ -19,6 +19,9 @@ public:
         bool plugged = true;
         bool reportsFov = false; // like the Tiny 2, which does not report FOV
         bool personInView = true; // without one, single-person modes fall back to Off
+        // Like the Tiny 2: a field of view is a crop the camera reports as
+        // zoom (65° reads 1.45x), and a zoom request makes it report no FOV.
+        bool fovIsCrop = true;
     };
 
     FakeBackend();
@@ -33,6 +36,14 @@ public:
     void setTruth(const CameraState &s);       // what the camera "really" is
     void setPersonInView(bool on);
     CameraState truth() const;
+    // Settings: what the simulated camera supports (default: a Tiny 2).
+    void setCaps(Control c, const ControlCaps &caps);
+    // The camera accepts the setting but keeps its value (a refusal).
+    void ignoreControl(Control c, bool ignore = true);
+    // Change a setting behind the app's back (e.g. by gesture or voice).
+    void setControlTruth(Control c, int value);
+    double yawSpeed() const;                   // current speed move, deg/s
+    double pitchSpeed() const;
     QStringList calls() const;                 // setter calls, in order
     int setterCallCount() const;
     void clearCalls();
@@ -51,8 +62,23 @@ public:
     Result aim(double yaw, double pitch) override;
     Result recentre() override;
     Result setAwake(bool awake) override;
+    void readCapabilities(ControlCapsArray &caps) override;
+    Result readControls(const ControlSet &which, CameraState &state) override;
+    Result setControl(Control c, int value) override;
+    Result gimbalSpeed(double yawSpeed, double pitchSpeed) override;
+    Result gimbalStop() override;
+    Result readCameraPresets(QList<CameraPreset> &out) override;
+    Result storeCameraPreset(const CameraPreset &p) override;
+    Result deleteCameraPreset(int id) override;
+    Result renameCameraPreset(int id, const QString &name) override;
+    Result gotoCameraPreset(int id) override;
+    Result readBootPosition(GimbalPosition &out) override;
+    Result setBootPosition(const GimbalPosition &p) override;
+    Result gotoBootPosition() override;
+    Result resetBootPosition() override;
 
 private:
+    void integrateSpeedLocked();
     void delay() const;
     void notify(const QString &serial, bool added);
     bool visibleLocked() const;
@@ -69,6 +95,11 @@ private:
     int m_failCode = -3;
     bool m_failReads = false;
     QStringList m_calls;
+    ControlCapsArray m_caps;
+    ControlSet m_ignored;
+    double m_yawSpeed = 0.0, m_pitchSpeed = 0.0;
+    qint64 m_speedSince = 0;
+    QList<CameraPreset> m_presets;
     QMutex m_cbMutex;
     DevicesChanged m_onChanged;
 };

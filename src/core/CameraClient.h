@@ -19,7 +19,20 @@ namespace obsbot {
 class CameraClient : public QObject {
     Q_OBJECT
 public:
-    enum Field { FieldMode, FieldZoom, FieldFov, FieldAim, FieldRun, FieldAutoZoom, FieldCount };
+    // Values the client lays over the camera's while a request is pending.
+    // Settings (Controls.h) have their own per-control pending state.
+    enum Field {
+        FieldMode,
+        FieldZoom,
+        FieldFov,
+        FieldAim,
+        FieldRun,
+        FieldAutoZoom,
+        FieldPresets,       // the camera's own preset list
+        FieldBootPosition,  // the camera's boot position
+        FieldCount
+    };
+    Q_ENUM(Field)
     // What tracking is doing from the user's point of view.
     enum class TrackingPhase {
         Settled,   // the camera reports what was asked for (or nothing was asked)
@@ -64,7 +77,8 @@ public:
     // False while the camera has not answered for a while (a stuck call).
     bool isResponding() const { return m_responding; }
     bool isSearching() const;
-    bool canControl() const { return m_device.connected && m_display.run != RunState::Asleep; }
+    // Requests that need the camera awake and answering can be made now.
+    bool canControl() const { return m_device.connected && m_responding && m_display.run != RunState::Asleep; }
 
     TrackMode preferredFraming() const { return m_preferred; }
     void setPreferredFraming(TrackMode m);
@@ -87,6 +101,56 @@ public:
 
     int replacedCommandCount() const;  // how many requests coalescing dropped
 
+    // ---- settings (image, AI, gimbal, device; see Controls.h) ----
+    // Capability flags of the connected camera (all false while disconnected).
+    const ControlCaps &controlCaps(Control c) const;
+    bool isSupported(Control c) const { return controlCaps(c).supported; }
+    bool isWritable(Control c) const { return controlCaps(c).supported && controlCaps(c).writable; }
+    // A request for `c` would be sent now (connected, answering, writable).
+    bool canSetControl(Control c) const { return m_device.connected && m_responding && isWritable(c); }
+    // What to show (the requested value while pending); nothing = not known.
+    std::optional<int> controlValue(Control c) const;
+    // What the camera last reported.
+    std::optional<int> deviceControlValue(Control c) const;
+    bool isPending(Control c) const;
+    // False while an automatic setting makes `c` ineffective (e.g. the white
+    // balance temperature while automatic white balance is on).
+    bool controlTakesEffect(Control c) const;
+    // Coalesced per control (a slider drag sends as fast as the camera
+    // answers); confirmed by reading the value back.
+    void setControl(Control c, int value);
+
+    // ---- gimbal speed (hold-to-move) ----
+    // Starts or changes a speed move, degrees per second (positive yaw speed
+    // turns toward positive yaw, positive pitch speed looks down). The client
+    // renews it while it lasts; stopGimbal() ends it. If renewals stop (the
+    // UI hangs), the worker stops the camera within ~0.6 s. Tilting down
+    // stops at the manual limit and emits gimbalSpeedStopped(true).
+    void setGimbalSpeed(double yawSpeed, double pitchSpeed);
+    void stopGimbal();
+    bool isGimbalMoving() const { return m_speedTimer.isActive(); }
+
+    // ---- the camera's own presets (stored in the camera) ----
+    // The list to show (with pending changes); empty while unknown.
+    QList<CameraPreset> cameraPresets() const;
+    bool cameraPresetsKnown() const { return m_display.cameraPresets.has_value(); }
+    // The lowest free slot, or -1 if all kCameraPresetSlots are used.
+    int freeCameraPresetSlot() const;
+    // Store the current gimbal position and zoom in `slot` (overwrites).
+    void saveCameraPreset(int slot, const QString &name);
+    void deleteCameraPreset(int slot);
+    void renameCameraPreset(int slot, const QString &name);
+    void gotoCameraPreset(int slot);  // turns tracking off first, like aim
+
+    // ---- the camera's boot position ----
+    std::optional<GimbalPosition> bootPosition() const { return m_display.bootPosition; }
+    void setBootPositionHere();  // the current gimbal position and zoom
+    void gotoBootPosition();
+    void resetBootPosition();    // back to the camera's default
+
+    // How long a gimbal speed request is renewed (test hook).
+    void setSpeedRenewMs(int ms) { m_speedTimer.setInterval(ms); }
+
 signals:
     void stateChanged();
     void connectionChanged(bool connected);
@@ -95,10 +159,31 @@ signals:
     // The camera did not take up the tracking mode that was asked for.
     void trackingRefused(obsbot::TrackMode wanted);
     void respondingChanged(bool responding);
+    // A request did not end with the camera showing what was asked: the
+    // command failed (Error), the camera kept its value (Refused), or nothing
+    // was sent (Unsupported, Inactive, NotReady). `text` is for the user; the
+    // same text also goes out through message().
+    void fieldFailed(obsbot::CameraClient::Field field, obsbot::FailureKind kind, const QString &text);
+    void controlFailed(obsbot::Control control, obsbot::FailureKind kind, const QString &text);
+    // The camera read back the value that was asked for.
+    void controlConfirmed(obsbot::Control control, int value);
+    // A speed move ended without stopGimbal(): it reached the downward tilt
+    // limit (atLimit) or was not renewed in time.
+    void gimbalSpeedStopped(bool atLimit);
 
 private:
     void onDeviceState(const obsbot::CameraState &s);
-    void onCommandFinished(const obsbot::Command &cmd, bool ok, const QString &error);
+    void onCommandFinished(const obsbot::Command &cmd, bool ok, const QString &error, int code);
+    void onGimbalSpeedStopped(bool atLimit);
+    void failField(Field f, FailureKind kind, const QString &text);
+    void failControl(Control c, FailureKind kind, const QString &text);
+    static QString refusedText(Field f, const CameraState &desired);
+    bool matchesControl(int c) const;
+    bool presetsMatch() const;
+    void sendSpeed();
+    bool guardControl(Control c);
+    void holdControl(Control c, quint64 id);
+    void holdPresets(const QList<CameraPreset> &want, quint64 id, Command::Channel ch);
     void onPollCompleted(bool ok);
     void onDeviceEvent(const QString &serial, bool added);
     void applyDeviceState(const CameraState &s);
@@ -135,8 +220,12 @@ private:
         bool finished = false;      // mode only: the command was carried out
         qint64 finishedAt = 0;
         int mismatches = 0;         // mode only: status reads since then that disagree
+        bool silent = false;        // a side effect (zoom of a FOV change): no refusal of its own
     };
     std::array<Hold, FieldCount> m_holds;
+    std::array<Hold, kControlCount> m_controlHolds;
+    QTimer m_speedTimer;
+    double m_speedYaw = 0.0, m_speedPitch = 0.0;
 
     TrackMode m_preferred = TrackMode::FullBody;
     quint64 m_nextId = 1;

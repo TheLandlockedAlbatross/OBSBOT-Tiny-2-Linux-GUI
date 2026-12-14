@@ -33,6 +33,8 @@ add_library(obsbot_core STATIC
     src/core/PresetStore.h src/core/PresetStore.cpp
     src/core/DeviceEventRelay.h
     src/core/UsbIdentity.h src/core/UsbIdentity.cpp
+    src/core/Controls.h src/core/Controls.cpp
+    src/core/V4l2Controls.h src/core/V4l2Controls.cpp
 )
 target_include_directories(obsbot_core PUBLIC src/core)
 target_link_libraries(obsbot_core PUBLIC Qt6::Core)

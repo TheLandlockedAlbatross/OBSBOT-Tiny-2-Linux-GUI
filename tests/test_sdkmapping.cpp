@@ -28,8 +28,10 @@ private slots:
         QCOMPARE(s.mode, TrackMode::UpperBody);
         QVERIFY(s.zoomKnown);
         QVERIFY(std::abs(s.zoom - 1.39) < 1e-9);
+        // FovTypeNull follows a zoom request (measured on a Tiny 2): no field
+        // of view preset is in effect, whatever the app set before.
         QVERIFY(!s.fovReported);
-        QCOMPARE(s.fov, Fov::Medium78);  // kept: the camera did not report one
+        QCOMPARE(s.fov, Fov::Unknown);
         QCOMPARE(s.autoSleepSeconds, 0);
 
         st.tiny.fov = Device::FovType65;
