@@ -329,10 +329,10 @@ private slots:
     {
         QTest::addColumn<int>("sig");
         QTest::addColumn<int>("afterMs");
-        QTest::newRow("SIGHUP") << int(SIGHUP) << 1500;  // up and connected to the simulated camera
+        QTest::newRow("SIGHUP") << int(SIGHUP) << 1500;  // then up and connected to the simulated camera
         QTest::newRow("SIGTERM") << int(SIGTERM) << 1500;
         QTest::newRow("SIGINT") << int(SIGINT) << 1500;
-        QTest::newRow("SIGHUP during start-up") << int(SIGHUP) << 50;
+        QTest::newRow("SIGHUP as soon as it is caught") << int(SIGHUP) << 0;
     }
     void signalsCloseTheAppInOrder()
     {
@@ -347,6 +347,16 @@ private slots:
         p.start(QStringLiteral(OBSBOT_CLIENT_BIN),
                 {QStringLiteral("--fake-camera"), QStringLiteral("--settings"), dir.filePath(QStringLiteral("s.ini"))});
         QVERIFY(p.waitForStarted());
+        // From the moment main() catches the signal (a sanitizer build takes
+        // seconds to get there; before main nothing can catch it).
+        auto catches = [&p, sig]() {
+            QFile f(QStringLiteral("/proc/%1/status").arg(p.processId()));
+            if (!f.open(QIODevice::ReadOnly)) return false;
+            for (const QByteArray &line : f.readAll().split('\n'))
+                if (line.startsWith("SigCgt:")) return ((line.mid(7).trimmed().toULongLong(nullptr, 16) >> (sig - 1)) & 1) != 0;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(catches(), 20000);
         QTest::qWait(afterMs);
         QCOMPARE(p.state(), QProcess::Running);
         ::kill(pid_t(p.processId()), sig);
