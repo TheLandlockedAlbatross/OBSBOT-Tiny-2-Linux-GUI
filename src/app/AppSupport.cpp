@@ -1,6 +1,8 @@
 #include "AppSupport.h"
 
 #include "MainWindow.h"
+#include "SettingControls.h"
+#include "SettingsPanel.h"
 
 #include <QCommandLineParser>
 #include <QDir>
@@ -8,6 +10,8 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QScrollArea>
+#include <QTimer>
 #include <QSettings>
 #include <QWidget>
 
@@ -16,7 +20,8 @@ namespace obsbot::app {
 namespace {
 const QStringList kFakeStates = {QStringLiteral("connected"), QStringLiteral("manual"),  QStringLiteral("disconnected"),
                                  QStringLiteral("searching"), QStringLiteral("asleep"),  QStringLiteral("busy"),
-                                 QStringLiteral("error")};
+                                 QStringLiteral("error"), QStringLiteral("settings-pending"),
+                                 QStringLiteral("settings-failures"), QStringLiteral("presets")};
 }
 
 std::optional<Options> parseArguments(const QStringList &args, QString *text, bool *isError)
@@ -41,7 +46,12 @@ std::optional<Options> parseArguments(const QStringList &args, QString *text, bo
     QCommandLineOption stallOpt(QStringLiteral("watch-stalls"),
                                 QStringLiteral("Report UI-thread stalls longer than 60 ms on stderr."));
     QCommandLineOption settingsOpt(QStringLiteral("settings"), QStringLiteral("Settings file to use."), QStringLiteral("path"));
-    cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt, stallOpt});
+    QCommandLineOption pageOpt(QStringLiteral("settings-page"),
+                               QStringLiteral("Open the settings panel on a page (picture, ai, movement, device), "
+                                              "optionally scrolled to a setting: ai:voice-language."),
+                               QStringLiteral("page[:setting]"));
+    cli.addOptions({fakeOpt, fakeStateOpt, latencyOpt, shotOpt, sizeOpt, delayOpt, noPreviewOpt, quitOpt, settingsOpt,
+                    stallOpt, pageOpt});
 
     auto fail = [&](const QString &msg) -> std::optional<Options> {
         if (text) *text = msg;
@@ -86,6 +96,13 @@ std::optional<Options> parseArguments(const QStringList &args, QString *text, bo
     o.noPreview = cli.isSet(noPreviewOpt);
     o.watchStalls = cli.isSet(stallOpt);
     if (cli.isSet(settingsOpt)) o.settingsPath = cli.value(settingsOpt);
+    if (cli.isSet(pageOpt)) {
+        o.settingsPage = cli.value(pageOpt);
+        if (!isValidSettingsPage(o.settingsPage))
+            return fail(QStringLiteral("unknown --settings-page: %1 (pages: picture, ai, movement, device; then "
+                                       ":setting-key)")
+                            .arg(o.settingsPage));
+    }
     return o;
 }
 
@@ -101,7 +118,81 @@ FakeBackend::Options fakeOptions(const QString &state, int latencyMs)
     o.modeSwitchMs = 900;
     if (state == QLatin1String("disconnected")) o.plugged = false;
     if (state == QLatin1String("searching")) o.detectDelayMs = 600000;
+    if (state == QLatin1String("settings-pending")) o.latencyMs = std::max(latencyMs, 300);
     return o;
+}
+
+void prepareFake(const QString &state, FakeBackend &fake)
+{
+    if (state == QLatin1String("settings-failures")) {
+        fake.setCaps(Control::Hue, ControlCaps{});  // not on this camera
+        fake.ignoreControl(Control::FaceFocus);     // accepted, then kept (as a Tiny 2 sometimes does)
+    }
+}
+
+void runFakeScenario(const QString &state, CameraClient &client, FakeBackend &fake)
+{
+    if (state == QLatin1String("error")) {
+        fake.failNextCalls(1, -3);
+        client.setZoom(2.2);
+    } else if (state == QLatin1String("settings-pending")) {
+        client.setControl(Control::ExposureCompensation, 3);
+        client.setControl(Control::Hdr, 1);
+        client.setControl(Control::Hdr, 0);  // held back: HDR switches 3 s apart
+        client.setControl(Control::TrackingSpeed, trackspeed::Motion);
+        client.setControl(Control::GestureZoom, 0);
+        client.setControl(Control::BootMode, int(TrackMode::Group));
+        client.restoreCameraPreset({0, QStringLiteral("Desk"), {-20, 8, 1.5}});
+        client.setBootPosition({-10, 5, 1.2});
+    } else if (state == QLatin1String("settings-failures")) {
+        fake.failNextCalls(1, -3);
+        client.setControl(Control::AntiFlicker, 1);  // fails
+        client.setControl(Control::FaceFocus, 0);    // refused once the hold times out
+        client.restoreCameraPreset({0, QStringLiteral("Desk"), {-20, 8, 1.5}});
+        client.restoreCameraPreset({2, QString(), {35, -5, 2.0}});
+    } else if (state == QLatin1String("presets")) {
+        client.restoreCameraPreset({0, QStringLiteral("Desk"), {-20, 8, 1.5}});
+        client.restoreCameraPreset({2, QString(), {35, -5, 2.0}});
+        client.setBootPosition({-10, 5, 1.2});
+        client.setControl(Control::ExposureMode, exposure::Manual);
+    }
+}
+
+namespace {
+std::optional<std::pair<SettingsPanel::Page, std::optional<Control>>> parsePageSpec(const QString &spec)
+{
+    const QString page = spec.section(QLatin1Char(':'), 0, 0);
+    const QString key = spec.section(QLatin1Char(':'), 1);
+    const auto p = SettingsPanel::pageFromKey(page);
+    if (!p) return std::nullopt;
+    if (key.isEmpty()) return std::make_pair(*p, std::optional<Control>());
+    const auto c = controlFromKey(key);
+    if (!c) return std::nullopt;
+    return std::make_pair(*p, c);
+}
+}  // namespace
+
+bool isValidSettingsPage(const QString &spec)
+{
+    return parsePageSpec(spec).has_value();
+}
+
+bool openSettingsPage(MainWindow &window, const QString &spec)
+{
+    const auto parsed = parsePageSpec(spec);
+    if (!parsed) return false;
+    SettingsPanel *panel = window.settingsPanel();
+    panel->setPage(parsed->first);
+    window.setSettingsOpen(true);
+    if (parsed->second) {
+        ControlRow *row = panel->row(*parsed->second);
+        if (!row) return false;
+        if (panel->pageOf(*parsed->second) != parsed->first) panel->setPage(panel->pageOf(*parsed->second));
+        QScrollArea *area = panel->pageArea(panel->page());
+        // After the layout has settled.
+        QTimer::singleShot(0, area, [area, row]() { area->ensureWidgetVisible(row, 0, 40); });
+    }
+    return true;
 }
 
 CameraState fakeTruth(const QString &state, CameraState truth)

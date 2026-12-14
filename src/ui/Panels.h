@@ -22,11 +22,16 @@
 #include <optional>
 
 class AimPad;
+class Jogger;
 class QCheckBox;
 class QLabel;
 class QSettings;
 class QVBoxLayout;
 class SegmentedControl;
+
+// A zoom as shown everywhere: one decimal ("2.5×"), two where the camera's
+// field-of-view crops land between tenths ("1.45×" for 65°).
+QString zoomText(double zoom);
 
 // The wheel only changes these when they have keyboard focus; otherwise it
 // scrolls whatever they sit in (so scrolling the cards never zooms the camera
@@ -118,6 +123,8 @@ public:
     // Screen-direction nudge: dx>0 = toward the picture's right, dy>0 = up.
     void nudge(int dx, int dy, double stepDeg);
     void setYawSign(int sign);
+    // Hold-to-move for the arrow buttons, the arrow keys and the move pad.
+    Jogger *jogger() const { return m_jogger; }
     AimPad *pad() const { return m_pad; }
     QPushButton *recentreButton() const { return m_recentre; }
     QPushButton *arrowButton(int i) const { return m_arrows[i]; }
@@ -125,6 +132,7 @@ public:
 private:
     obsbot::CameraClient *m_client;
     AimPad *m_pad;
+    Jogger *m_jogger;
     QPushButton *m_recentre;
     std::array<QPushButton *, 4> m_arrows{};
     bool m_wasPending = false;

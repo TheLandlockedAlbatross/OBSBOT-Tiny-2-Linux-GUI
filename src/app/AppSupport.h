@@ -2,6 +2,7 @@
 // The testable parts of main(): command line, settings choice, the instance
 // lock, the fake-camera situations, and the UI-stall watcher.
 
+#include "CameraClient.h"
 #include "FakeBackend.h"
 
 #include <QElapsedTimer>
@@ -32,6 +33,7 @@ struct Options {
     int quitAfterMs = -1;
     bool watchStalls = false;
     QString settingsPath;    // empty: default
+    QString settingsPage;    // --settings-page: open the settings panel there ("picture", "ai:gesture-zoom", ...)
 };
 
 // Parses `args` (args[0] is the program). On --help/--version or an error,
@@ -42,6 +44,16 @@ bool isKnownFakeState(const QString &state);
 // The simulated camera for a --fake-state situation.
 FakeBackend::Options fakeOptions(const QString &state, int latencyMs);
 CameraState fakeTruth(const QString &state, CameraState truth);
+// What the simulated camera supports or refuses in a situation (before start).
+void prepareFake(const QString &state, FakeBackend &fake);
+// What the situation asks of the camera once it is connected (screenshots of
+// pending, waiting, refused and failed settings, presets and start position).
+void runFakeScenario(const QString &state, CameraClient &client, FakeBackend &fake);
+
+// --settings-page PAGE[:SETTING]: open the settings panel on PAGE, scrolled to
+// SETTING (a key from the settings table). False if either is unknown.
+bool isValidSettingsPage(const QString &spec);
+bool openSettingsPage(MainWindow &window, const QString &spec);
 
 // The settings to use. Screenshots run on a throw-away copy so they never
 // change the user's window size or preview choice; --fake-camera without

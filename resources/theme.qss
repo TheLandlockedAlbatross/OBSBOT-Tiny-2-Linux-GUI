@@ -98,6 +98,29 @@ QLabel[role="hint"][error="true"] {
     color: @accentText;
     font-weight: 600;
 }
+/* on its way: plain white words, never red */
+QLabel[role="hint"][pending="true"] {
+    color: @text;
+    font-style: italic;
+}
+QLabel[dim="true"] {
+    color: @dim;
+}
+/* a setting's value in words; asked for and not confirmed: red dashed outline */
+QLabel[role="valueChip"] {
+    font-weight: 600;
+    padding: 1px 4px;
+    border: 2px solid transparent;
+    border-radius: 6px;
+}
+QLabel[role="valueChip"][pending="true"] {
+    border: 2px dashed @accent;
+    font-style: italic;
+}
+QLabel[role="valueChip"][muted="true"] {
+    color: @muted;
+    font-weight: 400;
+}
 
 /* ---- buttons ---- */
 QPushButton {
@@ -234,6 +257,21 @@ QPushButton[role="overlay"]:hover {
 }
 QPushButton[role="overlay"]:focus {
     border: 3px solid @surface3;
+}
+/* small buttons inside settings cards */
+QPushButton[role="compact"] {
+    padding: 5px 9px;
+}
+QLineEdit {
+    background: @surface2;
+    border: 1px solid @line;
+    border-radius: 7px;
+    padding: 5px 8px;
+    selection-background-color: @track;
+    selection-color: #ffffff;
+}
+QLineEdit:focus {
+    border: 2px solid @focus;
 }
 QFrame#Bar {
     background: @surface;
@@ -423,4 +461,29 @@ QLabel[role="key"] {
     border-radius: 5px;
     padding: 1px 7px;
     font-weight: 600;
+}
+
+/* reset-to-default: quiet words, no box (after the disabled rule, so a
+   setting already at its default shows dim words, not a dashed box) */
+QPushButton[role="reset"] {
+    background: transparent;
+    border: 2px solid transparent;
+    color: @text;
+    text-decoration: underline;
+    padding: 1px 6px;
+    min-height: 18px;
+    font-size: 12px;
+}
+QPushButton[role="reset"]:hover {
+    color: @text;
+    background: @surface2;
+}
+QPushButton[role="reset"]:focus {
+    border: 2px solid @focus;
+}
+QPushButton[role="reset"]:disabled {
+    color: @dim;
+    text-decoration: none;
+    background: transparent;
+    border: 2px solid transparent;
 }

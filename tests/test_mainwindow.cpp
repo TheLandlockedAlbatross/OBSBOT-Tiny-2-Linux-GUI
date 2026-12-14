@@ -275,7 +275,9 @@ private slots:
         QTRY_COMPARE(zc->value()->text(), QStringLiteral("2.5×"));
         zc->fov()->button(int(Fov::Narrow65))->click();
         QTRY_COMPARE(r.fake->truth().fov, Fov::Narrow65);
-        QTRY_COMPARE(zc->fovNote()->text(), QStringLiteral("Set by this app"));
+        // The view is a crop the camera reports as zoom: both say the same.
+        QTRY_COMPARE(zc->fovNote()->text(), QStringLiteral("Reads as 1.45× zoom"));
+        QTRY_COMPARE(zc->value()->text(), QStringLiteral("1.45×"));
         zc->autoZoom()->click();
         QTRY_COMPARE(r.fake->truth().autoZoom, std::optional<bool>(true));
 

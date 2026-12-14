@@ -88,6 +88,7 @@ int main(int argc, char **argv)
     if (opt.fake) {
         auto fb = std::make_unique<FakeBackend>(app::fakeOptions(opt.fakeState, opt.fakeLatencyMs));
         fb->setTruth(app::fakeTruth(opt.fakeState, fb->truth()));
+        app::prepareFake(opt.fakeState, *fb);
         fakeBackend = fb.get();
         backend = std::move(fb);
     } else {
@@ -112,17 +113,16 @@ int main(int argc, char **argv)
     MainWindow window(&client, preview.get(), settings.get());
     if (opt.noPreview) app::startWithoutPreview(window, *settings);
     if (opt.size.isValid()) window.resize(opt.size);
+    if (!opt.settingsPage.isEmpty()) app::openSettingsPage(window, opt.settingsPage);
     new PreviewWindowWatcher(preview.get(), &window);  // owned by the window
     QObject::connect(&channel, &app::InstanceChannel::raiseRequested, &window,
                      [&window](const QString &token) { app::raiseWindow(window, token); });
     window.show();   // the window is up before the camera is found
     client.start();
 
-    if (opt.fake && opt.fakeState == QLatin1String("error")) {
-        QObject::connect(&client, &CameraClient::connectionChanged, &client, [&client, fakeBackend](bool on) {
-            if (!on) return;
-            fakeBackend->failNextCalls(1, -3);
-            client.setZoom(2.2);
+    if (opt.fake) {
+        QObject::connect(&client, &CameraClient::connectionChanged, &client, [&client, fakeBackend, &opt](bool on) {
+            if (on) app::runFakeScenario(opt.fakeState, client, *fakeBackend);
         });
     }
 

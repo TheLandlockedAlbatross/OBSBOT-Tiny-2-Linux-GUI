@@ -1,10 +1,12 @@
 #include "MainWindow.h"
 
 #include "AimPad.h"
+#include "Jog.h"
 #include "Panels.h"
 #include "SegmentedControl.h"
 #include "PreviewSource.h"
 #include "PreviewWidget.h"
+#include "SettingsPanel.h"
 #include "Theme.h"
 
 #include <QApplication>
@@ -13,6 +15,7 @@
 #include <QCloseEvent>
 #include <QFrame>
 #include <QGridLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
@@ -99,9 +102,26 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
     connect(m_presets, &PresetsBar::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
     connect(m_tracking, &TrackingCard::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
     connect(m_presets, &PresetsBar::saved, this, [this](int slot) {
-        showMessage(QStringLiteral("Saved position %1.").arg(slot), false, QStringLiteral("Undo"),
-                    [this]() { m_presets->undo(); });
+        setUndo(QStringLiteral("Saved position %1.").arg(slot), [this]() { m_presets->undo(); });
     });
+    connect(m_settingsPanel, &SettingsPanel::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
+    connect(m_settingsPanel, &SettingsPanel::undoable, this, [this](const QString &t, std::function<void()> undo) {
+        if (!undo) {
+            m_undo = nullptr;
+            showMessage(t, false);
+            return;
+        }
+        setUndo(t, [this, undo]() {
+            undo();
+            showMessage(QStringLiteral("Undone: put back as it was, in the camera."), false);
+        });
+    });
+    connect(m_settingsPanel, &SettingsPanel::closeRequested, this, [this]() { setSettingsOpen(false); });
+    connect(m_settingsPanel, &SettingsPanel::pageChanged, this, [this](SettingsPanel::Page p) {
+        if (m_settings) m_settings->setValue(QStringLiteral("settings/page"), SettingsPanel::pageKey(p));
+    });
+    // Hold-to-move ends when an arrow key is let go (the shortcuts only see presses).
+    qApp->installEventFilter(this);
     connect(m_preview, &PreviewWidget::overlayActionTriggered, this, [this]() {
         const CameraState &d = m_client->deviceState();
         if (d.connected && d.run == RunState::Asleep) m_client->setAwake(true);
@@ -128,6 +148,8 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
         m_client->setPreferredFraming(
             TrackMode(m_settings->value(QStringLiteral("tracking/preferred"), int(TrackMode::FullBody)).toInt()));
         m_presets->setSettings(m_settings);
+        if (const auto page = SettingsPanel::pageFromKey(m_settings->value(QStringLiteral("settings/page")).toString()))
+            m_settingsPanel->setPage(*page);
     }
     setMirrored(m_settings ? m_settings->value(QStringLiteral("preview/mirror"), true).toBool() : true);
     setPreviewOn(m_settings ? m_settings->value(QStringLiteral("preview/on"), true).toBool() : true);
@@ -138,6 +160,7 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
 MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(m_presets);
+    qApp->removeEventFilter(this);
 }
 
 // ---- construction ----------------------------------------------------------
@@ -175,6 +198,13 @@ void MainWindow::buildUi()
     h->addWidget(m_pillTrack);
     h->addStretch(1);
 
+    m_settingsBtn = new QPushButton(QStringLiteral("Settings"), m_header);
+    m_settingsBtn->setCheckable(true);
+    m_settingsBtn->setProperty("role", "toggle");
+    m_settingsBtn->setFocusPolicy(Qt::StrongFocus);
+    m_settingsBtn->setToolTip(QStringLiteral("Picture, AI, movement and the camera's stored settings, beside the "
+                                             "picture (Ctrl+,). Esc goes back."));
+    connect(m_settingsBtn, &QPushButton::clicked, this, [this](bool on) { setSettingsOpen(on); });
     m_previewBtn = new QPushButton(QStringLiteral("Preview on"), m_header);
     m_previewBtn->setCheckable(true);
     m_previewBtn->setProperty("role", "toggle");
@@ -194,6 +224,7 @@ void MainWindow::buildUi()
     m_power->setProperty("role", "power");
     m_power->setFocusPolicy(Qt::StrongFocus);
     connect(m_power, &QPushButton::clicked, this, [this]() { m_client->toggleAwake(); });
+    h->addWidget(m_settingsBtn);
     h->addWidget(m_previewBtn);
     h->addWidget(m_mirrorBtn);
     h->addSpacing(10);
@@ -241,8 +272,12 @@ void MainWindow::buildUi()
     m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->setFocusPolicy(Qt::NoFocus);
 
+    m_settingsPanel = new SettingsPanel(m_client, m_aim->jogger(), m_bodyWidget);
+    m_settingsPanel->hide();
+
     m_body->addWidget(m_previewBox, 1);
     m_body->addWidget(m_scroll, 0);
+    m_body->addWidget(m_settingsPanel, 0);
     rootLayout->addWidget(m_bodyWidget, 1);
 
     // Footer: plain-words messages (one line; the tooltip has all of it).
@@ -285,7 +320,9 @@ void MainWindow::buildUi()
     // stop; the arrow keys move between its options.
     // (Qt gives the tab stop to whichever option last had focus, so all of
     // them sit together in the chain.)
-    QList<QWidget *> order = {m_tracking->toggle()};
+    // The settings panel, when open, stands where the cards are: first.
+    QList<QWidget *> order = m_settingsPanel->focusOrder();
+    order << m_tracking->toggle();
     for (TrackMode m : {TrackMode::FullBody, TrackMode::UpperBody, TrackMode::CloseUp, TrackMode::Group})
         order << m_tracking->framing()->button(int(m));
     order << m_tracking->more();
@@ -294,7 +331,7 @@ void MainWindow::buildUi()
           << m_zoom->autoZoom();
     for (Fov f : {Fov::Wide86, Fov::Medium78, Fov::Narrow65}) order << m_zoom->fov()->button(int(f));
     for (int s = 1; s <= PresetStore::kSlots; ++s) order << m_presets->slotButton(s);
-    order << m_presets->saveModeButton() << m_preview->overlayButton() << m_previewBtn << m_mirrorBtn << m_power
+    order << m_presets->saveModeButton() << m_preview->overlayButton() << m_settingsBtn << m_previewBtn << m_mirrorBtn << m_power
           << m_messageAction << m_helpBtn;
     for (int i = 1; i < order.size(); ++i) QWidget::setTabOrder(order[i - 1], order[i]);
     // Start with no control focused (no ring on a random button); the window
@@ -316,14 +353,15 @@ QWidget *MainWindow::buildHelp()
     g->addWidget(title, 0, 0, 1, 4);
     const std::pair<const char *, const char *> rows[] = {
         {"T", "Tracking on / off"},        {"F", "Next framing"},
-        {"← → ↑ ↓", "Aim (Shift: bigger)"},  {"C  Home", "Recentre"},
+        {"← → ↑ ↓", "Aim; hold to keep moving"},  {"C  Home", "Recentre"},
         {"+  −", "Zoom in / out"},          {"0", "Zoom 1×"},
         {"A", "Auto-zoom on / off"},       {"V", "Next field of view"},
         {"1 – 4", "Go to position"},        {"Ctrl+1 – 4", "Save position"},
-        {"Ctrl+Z", "Undo the last save"},  {"Shift+S", "Sleep / wake"},
+        {"Ctrl+Z", "Undo the last save"},  {"Shift+arrows", "Bigger steps, faster"},
+        {"Ctrl+,", "Settings"},            {"Shift+S", "Sleep / wake"},
         {"S", "Wake"},                     {"P", "Preview on / off"},
         {"M", "Mirror preview"},           {"Tab", "Move between controls"},
-        {"?  F1", "This sheet"},           {"Esc", "Close sheet, cancel save"},
+        {"?  F1", "This sheet"},           {"Esc", "Close sheet or settings, cancel"},
     };
     int i = 0;
     for (const auto &[key, what] : rows) {
@@ -350,14 +388,17 @@ void MainWindow::buildShortcuts()
     };
     add({QKeySequence(Qt::Key_T)}, [this]() { m_client->toggleTracking(); }, false);
     add({QKeySequence(Qt::Key_F)}, [this]() { m_tracking->nextFraming(); }, false);
-    add({QKeySequence(Qt::Key_Left)}, [this]() { m_aim->nudge(-1, 0, 3); });
-    add({QKeySequence(Qt::Key_Right)}, [this]() { m_aim->nudge(1, 0, 3); });
-    add({QKeySequence(Qt::Key_Up)}, [this]() { m_aim->nudge(0, 1, 3); });
-    add({QKeySequence(Qt::Key_Down)}, [this]() { m_aim->nudge(0, -1, 3); });
-    add({QKeySequence(Qt::SHIFT | Qt::Key_Left)}, [this]() { m_aim->nudge(-1, 0, 10); });
-    add({QKeySequence(Qt::SHIFT | Qt::Key_Right)}, [this]() { m_aim->nudge(1, 0, 10); });
-    add({QKeySequence(Qt::SHIFT | Qt::Key_Up)}, [this]() { m_aim->nudge(0, 1, 10); });
-    add({QKeySequence(Qt::SHIFT | Qt::Key_Down)}, [this]() { m_aim->nudge(0, -1, 10); });
+    // Arrows: a tap nudges, a hold keeps the camera moving until the key is
+    // let go (see eventFilter). Repeats of a held key are ignored.
+    struct Arrow {
+        Qt::Key key;
+        int dx, dy;
+    };
+    for (const Arrow a : {Arrow{Qt::Key_Left, -1, 0}, Arrow{Qt::Key_Right, 1, 0}, Arrow{Qt::Key_Up, 0, 1},
+                          Arrow{Qt::Key_Down, 0, -1}}) {
+        add({QKeySequence(a.key)}, [this, a]() { m_aim->jogger()->press(a.key, a.dx, a.dy, false); }, false);
+        add({QKeySequence(Qt::SHIFT | a.key)}, [this, a]() { m_aim->jogger()->press(a.key, a.dx, a.dy, true); }, false);
+    }
     add({QKeySequence(Qt::Key_C), QKeySequence(Qt::Key_Home)}, [this]() { m_client->recentre(); }, false);
     add({QKeySequence(Qt::Key_Plus), QKeySequence(Qt::Key_Equal), QKeySequence(Qt::KeypadModifier | Qt::Key_Plus)},
         [this]() { m_client->stepZoom(0.1); });
@@ -376,15 +417,21 @@ void MainWindow::buildShortcuts()
     add({QKeySequence(Qt::Key_Question), QKeySequence(Qt::SHIFT | Qt::Key_Question), QKeySequence(Qt::Key_F1)},
         [this]() { toggleHelp(); }, false);
     add({QKeySequence(Qt::Key_Escape)}, [this]() {
-        m_help->hide();
-        if (m_presets->isArmed()) {
+        if (m_help->isVisible()) {
+            m_help->hide();
+        } else if (m_presets->isArmed()) {
             m_presets->arm(false);
             showMessage(QStringLiteral("Save cancelled."), false);
+        } else if (m_settingsOpen) {
+            setSettingsOpen(false);
         }
     }, false);
     add({QKeySequence(QKeySequence::Undo)}, [this]() {
-        if (!m_presets->undo()) showMessage(QStringLiteral("Nothing to undo."), false);
-        m_messageAction->hide();
+        if (!undoLast()) showMessage(QStringLiteral("Nothing to undo."), false);
+    }, false);
+    add({QKeySequence(Qt::CTRL | Qt::Key_Comma)}, [this]() {
+        setSettingsOpen(!m_settingsOpen);
+        if (m_settingsOpen) m_settingsPanel->tabs()->button(m_settingsPanel->page())->setFocus(Qt::ShortcutFocusReason);
     }, false);
     for (int slot = 1; slot <= PresetStore::kSlots; ++slot) {
         const auto key = Qt::Key(Qt::Key_0 + slot);
@@ -458,6 +505,38 @@ void MainWindow::setMirrored(bool on)
     if (m_settings) m_settings->setValue(QStringLiteral("preview/mirror"), on);
 }
 
+void MainWindow::setSettingsOpen(bool open)
+{
+    m_settingsBtn->setChecked(open);
+    if (open == m_settingsOpen) return;
+    m_settingsOpen = open;
+    const bool focusInside = m_settingsPanel->isAncestorOf(QApplication::focusWidget());
+    m_scroll->setVisible(!open);
+    m_settingsPanel->setVisible(open);
+    if (!open) m_presets->show();
+    applyLayout(true);
+    if (!open && focusInside) m_settingsBtn->setFocus(Qt::OtherFocusReason);
+    m_settingsBtn->setToolTip(open ? QStringLiteral("Back to the main controls (Esc or Ctrl+,)")
+                                   : QStringLiteral("Picture, AI, movement and the camera's stored settings, beside the "
+                                                    "picture (Ctrl+,). Esc goes back."));
+}
+
+void MainWindow::setUndo(const QString &text, std::function<void()> undo)
+{
+    m_undo = std::move(undo);
+    showMessage(text, false, QStringLiteral("Undo"), [this]() { undoLast(); });
+}
+
+bool MainWindow::undoLast()
+{
+    auto fn = std::move(m_undo);
+    m_undo = nullptr;
+    m_messageAction->hide();
+    if (!fn) return false;
+    fn();
+    return true;
+}
+
 void MainWindow::toggleHelp()
 {
     m_help->setVisible(!m_help->isVisible());
@@ -485,6 +564,7 @@ void MainWindow::refresh()
     m_aim->refresh();
     m_zoom->refresh();
     m_presets->refresh();
+    if (m_settingsOpen) m_settingsPanel->refresh();
     updateOverlay();
     updateNotice();
     updateTitle();
@@ -654,7 +734,7 @@ void MainWindow::updateOverlay()
         } else {
             top = QStringLiteral("MANUAL");
         }
-        if (d.zoomKnown) bottom = QStringLiteral("%1×").arg(d.zoom, 0, 'f', 1);
+        if (d.zoomKnown) bottom = zoomText(d.zoom);
     }
     if (title.isEmpty() && m_source && m_source->holdsVideo()) {
         right = QStringLiteral("This preview has the video · P frees it");
@@ -711,6 +791,12 @@ void MainWindow::applyLayout(bool force)
     updateHeader();
     if (!force && size() == m_laidOutFor) return;
     m_laidOutFor = size();
+    if (m_settingsOpen) {
+        layoutWithSettings();
+        updateHeader();
+        return;
+    }
+    m_presets->show();
 
     // Everything is computed from the window size, so this never feeds back.
     const int W = width();
@@ -804,6 +890,63 @@ void MainWindow::applyLayout(bool force)
     m_body->setStretch(1, 0);
     if (changed) placeCards(m_columns);
     updateHeader();
+}
+
+void MainWindow::layoutWithSettings()
+{
+    // The panel stands where the cards were. Beside the picture when both fit
+    // (the picture keeps its positions bar); otherwise under the picture,
+    // which keeps a fair share of the height so image changes stay visible.
+    constexpr int kGap = 12;
+    const int noticeH = m_noticeBar->isVisible() ? m_noticeBar->heightForWidth(width()) : 0;
+    const int bodyH = height() - m_header->sizeHint().height() - m_footer->sizeHint().height() - noticeH;
+    const int innerW = width() - 24, innerH = bodyH - 24;
+    const int panelW = std::clamp(int(innerW * 0.36), 360, 460);
+    const int minPreviewW = std::max(320, m_presets->minimumSizeHint().width());
+    const bool side = innerW - kGap - panelW >= minPreviewW;
+    m_arrangement = side ? Arrangement::Side : Arrangement::Below;
+    m_narrow = !side;
+    m_body->setDirection(side ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    m_presets->setVisible(side);
+    if (side) {
+        m_settingsPanel->setMinimumHeight(0);
+        m_settingsPanel->setMaximumHeight(QWIDGETSIZE_MAX);
+        m_settingsPanel->setFixedWidth(panelW);
+        m_settingsPanel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    } else {
+        const int previewH =
+            std::max(kMinPreviewHeight, std::min(innerW * 9 / 16, int(innerH * (innerH < 500 ? 0.33 : 0.4))));
+        m_settingsPanel->setMinimumWidth(0);
+        m_settingsPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        m_settingsPanel->setFixedHeight(std::max(0, innerH - previewH - kGap));
+        m_settingsPanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    m_body->setStretch(0, 1);
+    m_body->setStretch(1, 0);
+    m_body->setStretch(2, 0);
+}
+
+void MainWindow::changeEvent(QEvent *e)
+{
+    QMainWindow::changeEvent(e);
+    // A held key or button cannot be let go in a window that lost focus.
+    if (e->type() == QEvent::ActivationChange && !isActiveWindow()) m_aim->jogger()->stop();
+}
+
+bool MainWindow::eventFilter(QObject *obj, QEvent *e)
+{
+    if (e->type() == QEvent::KeyRelease) {
+        auto *k = static_cast<QKeyEvent *>(e);
+        if (!k->isAutoRepeat()) {
+            switch (k->key()) {
+            case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up: case Qt::Key_Down:
+                m_aim->jogger()->release(k->key());
+                break;
+            default: break;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(obj, e);
 }
 
 void MainWindow::resizeEvent(QResizeEvent *e)

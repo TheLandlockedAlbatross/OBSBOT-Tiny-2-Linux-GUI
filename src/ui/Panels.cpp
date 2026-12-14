@@ -1,6 +1,7 @@
 #include "Panels.h"
 
 #include "AimPad.h"
+#include "Jog.h"
 #include "SegmentedControl.h"
 #include "Theme.h"
 
@@ -52,12 +53,22 @@ QPushButton *smallButton(const QString &text, const QString &tip, QWidget *paren
     return b;
 }
 
+// Jogger sources for the four arrow buttons (keys use their key codes).
+constexpr int kButtonSource = 0x7f000000;
+
 bool isHuman(TrackMode m)
 {
     return m == TrackMode::FullBody || m == TrackMode::UpperBody || m == TrackMode::CloseUp ||
            m == TrackMode::Headless || m == TrackMode::LowerBody;
 }
 }  // namespace
+
+QString zoomText(double zoom)
+{
+    const double tenths = zoom * 10.0;
+    const bool between = std::abs(tenths - std::round(tenths)) > 0.2;
+    return QStringLiteral("%1×").arg(zoom, 0, 'f', between ? 2 : 1);
+}
 
 // ---- quiet wheel -----------------------------------------------------------
 
@@ -375,23 +386,26 @@ AimCard::AimCard(CameraClient *client, QWidget *parent) : Card(QStringLiteral("A
     connect(m_pad, &AimPad::recentreRequested, this, [this]() { m_client->recentre(); });
     body()->addWidget(m_pad);
 
+    m_jogger = new Jogger(m_client, this);
+    m_jogger->setSigns(m_pad->yawSign(), m_pad->pitchSign());
+
     auto *row = new QHBoxLayout;
     row->setSpacing(6);
     struct A { const char *text; const char *tip; int dx, dy; };
-    const A arrows[4] = {{"◀", "Turn left (←, Shift for bigger steps)", -1, 0},
-                         {"▲", "Tilt up (↑)", 0, 1},
-                         {"▼", "Tilt down (↓)", 0, -1},
-                         {"▶", "Turn right (→)", 1, 0}};
+    const A arrows[4] = {{"◀", "Turn left: click for a step, hold to keep turning (←; Shift: bigger, faster)", -1, 0},
+                         {"▲", "Tilt up: click for a step, hold to keep tilting (↑)", 0, 1},
+                         {"▼", "Tilt down: click for a step, hold to keep tilting (↓)", 0, -1},
+                         {"▶", "Turn right: click for a step, hold to keep turning (→)", 1, 0}};
     for (int i = 0; i < 4; ++i) {
         auto *b = smallButton(QString::fromUtf8(arrows[i].text), QString::fromUtf8(arrows[i].tip), this);
-        b->setAutoRepeat(true);
-        b->setAutoRepeatDelay(350);
-        b->setAutoRepeatInterval(90);
         b->setFixedWidth(40);
         const int dx = arrows[i].dx, dy = arrows[i].dy;
-        connect(b, &QPushButton::clicked, this, [this, dx, dy]() {
-            nudge(dx, dy, QApplication::keyboardModifiers() & Qt::ShiftModifier ? 10.0 : 3.0);
+        // A click nudges one step; held, the camera keeps moving until it is
+        // let go (or the pointer leaves the button, or focus goes).
+        connect(b, &QPushButton::pressed, this, [this, i, dx, dy]() {
+            m_jogger->press(kButtonSource + i, dx, dy, QApplication::keyboardModifiers() & Qt::ShiftModifier);
         });
+        connect(b, &QPushButton::released, this, [this, i]() { m_jogger->release(kButtonSource + i); });
         m_arrows[i] = b;
         row->addWidget(b);
     }
@@ -405,6 +419,7 @@ AimCard::AimCard(CameraClient *client, QWidget *parent) : Card(QStringLiteral("A
 void AimCard::setYawSign(int sign)
 {
     m_pad->setYawSign(sign);
+    m_jogger->setSigns(m_pad->yawSign(), m_pad->pitchSign());
 }
 
 void AimCard::nudge(int dx, int dy, double step)
@@ -499,9 +514,11 @@ ZoomCard::ZoomCard(CameraClient *client, QWidget *parent) : Card(QStringLiteral(
     body()->addSpacing(2);
     body()->addLayout(fovHead);
     m_fov = new SegmentedControl(0, this);
-    m_fov->addOption(int(Fov::Wide86), QStringLiteral("86° wide"), QStringLiteral("Widest view (V cycles)"));
-    m_fov->addOption(int(Fov::Medium78), QStringLiteral("78°"), QStringLiteral("Medium view (V cycles)"));
-    m_fov->addOption(int(Fov::Narrow65), QStringLiteral("65° narrow"), QStringLiteral("Narrowest view (V cycles)"));
+    m_fov->addOption(int(Fov::Wide86), QStringLiteral("86° wide"), QStringLiteral("Widest view, zoom 1× (V cycles)"));
+    m_fov->addOption(int(Fov::Medium78), QStringLiteral("78°"),
+                     QStringLiteral("Medium view: the camera crops to it and reports zoom 1.15× (V cycles)"));
+    m_fov->addOption(int(Fov::Narrow65), QStringLiteral("65° narrow"),
+                     QStringLiteral("Narrowest view: the camera crops to it and reports zoom 1.45× (V cycles)"));
     connect(m_fov, &SegmentedControl::activated, this, [this](int id) {
         m_client->setFov(Fov(id));
         refresh();
@@ -526,7 +543,7 @@ void ZoomCard::refresh()
             m_slider->setValue(v);
         }
     }
-    const QString text = s.connected && s.zoomKnown ? QStringLiteral("%1×").arg(s.zoom, 0, 'f', 1) : QStringLiteral("—");
+    const QString text = s.connected && s.zoomKnown ? zoomText(s.zoom) : QStringLiteral("—");
     if (m_value->text() != text) m_value->setText(text);
 
     const bool pending = m_client->isPending(CameraClient::FieldZoom);
@@ -557,11 +574,24 @@ void ZoomCard::refresh()
     }
 
     m_fov->setEnabled(can);
-    const bool fovPending = m_client->isPending(CameraClient::FieldFov);
-    m_fov->setCurrent(d.connected && d.fov != Fov::Unknown && !fovPending ? int(d.fov) : -1);
+    // On a Tiny 2 a field of view is a crop the camera reports as zoom (78°
+    // reads 1.15x, 65° 1.45x) and a zoom request makes it forget the field
+    // of view. So the view shown is the one the zoom stands for: one truth,
+    // whichever control was used last.
+    // The zoom the camera will report for a new view is held with it; the
+    // view counts as on its way until both are settled.
+    const bool fovPending = m_client->isPending(CameraClient::FieldFov) ||
+                            (m_fovWasPending && m_client->isPending(CameraClient::FieldZoom) &&
+                             std::abs(want.zoom - zoomForFov(want.fov)) < 0.01);
+    Fov shownFov = d.zoomKnown ? fovForZoom(d.zoom) : d.fov;
+    // Just after a change the zoom reading can lag a poll behind the view
+    // the camera took; within the zoom tolerance the view stands.
+    if (d.zoomKnown && shownFov == Fov::Unknown && d.fov != Fov::Unknown && std::abs(d.zoom - zoomForFov(d.fov)) <= 0.06)
+        shownFov = d.fov;
+    m_fov->setCurrent(d.connected && shownFov != Fov::Unknown && !fovPending ? int(shownFov) : -1);
     m_fov->setPending(fovPending ? int(want.fov) : -1);
     if (fovPending) m_fovFailed = false;
-    else if (m_fovWasPending && d.connected) m_fovFailed = d.fov != want.fov;
+    else if (m_fovWasPending && d.connected) m_fovFailed = shownFov != want.fov && d.fov != want.fov;
     if (!d.connected) m_fovFailed = false;
     m_fovWasPending = fovPending;
     QString fnote;
@@ -570,7 +600,11 @@ void ZoomCard::refresh()
     else if (m_fovFailed) {
         fnote = QStringLiteral("Did not change");
         fnoteError = true;
-    } else if (s.connected && !s.fovReported)
+    } else if (s.connected && d.zoomKnown && shownFov == Fov::Unknown)
+        fnote = d.zoom > zoomForFov(Fov::Narrow65) ? QStringLiteral("Zoomed in past 65°") : QStringLiteral("Between two views");
+    else if (s.connected && d.zoomKnown && shownFov != Fov::Wide86)
+        fnote = QStringLiteral("Reads as %1 zoom").arg(zoomText(zoomForFov(shownFov)));
+    else if (s.connected && !d.zoomKnown && !s.fovReported)
         fnote = d.fov == Fov::Unknown ? QStringLiteral("Not reported") : QStringLiteral("Set by this app");
     if (m_fovNote->text() != fnote) m_fovNote->setText(fnote);
     setProp(m_fovNote, "pending", fovPending);

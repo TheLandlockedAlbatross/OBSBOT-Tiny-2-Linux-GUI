@@ -25,6 +25,8 @@ obsbot_add_test(test_features)
 set(QT_NO_PRIVATE_MODULE_WARNING ON)
 find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 target_link_libraries(test_ux PRIVATE Qt6::GuiPrivate)
+obsbot_add_test(test_settings_ui)
+target_link_libraries(test_settings_ui PRIVATE Qt6::GuiPrivate)
 obsbot_add_test(test_app)
 target_link_libraries(test_app PRIVATE obsbot_app)
 

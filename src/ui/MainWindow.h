@@ -19,6 +19,7 @@ class QLabel;
 class QPushButton;
 class QScrollArea;
 class QSettings;
+class SettingsPanel;
 class TrackingCard;
 class ZoomCard;
 
@@ -47,6 +48,12 @@ public:
     void setPreviewOn(bool on);
     void setMirrored(bool on);
     void toggleHelp();
+    // The settings panel takes the place of the control cards (the picture
+    // stays). Opening it moves focus into it; closing returns to the button.
+    void setSettingsOpen(bool open);
+    bool settingsOpen() const { return m_settingsOpen; }
+    // Ctrl+Z: undo the last saved position, camera preset or start position.
+    bool undoLast();
     bool isNarrow() const { return m_narrow; }
     bool helpVisible() const;
     Arrangement arrangement() const { return m_arrangement; }
@@ -70,6 +77,8 @@ public:
     QPushButton *previewButton() const { return m_previewBtn; }
     QPushButton *mirrorButton() const { return m_mirrorBtn; }
     QPushButton *helpButton() const { return m_helpBtn; }
+    QPushButton *settingsButton() const { return m_settingsBtn; }
+    SettingsPanel *settingsPanel() const { return m_settingsPanel; }
     QScrollArea *cardsArea() const { return m_scroll; }
     QWidget *header() const { return m_header; }
     QFrame *helpSheet() const { return m_help; }
@@ -80,11 +89,15 @@ public slots:
 protected:
     void resizeEvent(QResizeEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
+    void changeEvent(QEvent *e) override;
+    bool eventFilter(QObject *obj, QEvent *e) override;
 
 private:
     void buildUi();
     void buildShortcuts();
     void applyLayout(bool force = false);
+    void layoutWithSettings();
+    void setUndo(const QString &text, std::function<void()> undo);
     void placeCards(int columns);
     void updateOverlay();
     void updateHeader();
@@ -112,6 +125,10 @@ private:
     QPushButton *m_mirrorBtn = nullptr;
     QPushButton *m_power = nullptr;
     QPushButton *m_helpBtn = nullptr;
+    QPushButton *m_settingsBtn = nullptr;
+    SettingsPanel *m_settingsPanel = nullptr;
+    bool m_settingsOpen = false;
+    std::function<void()> m_undo;  // the last thing Ctrl+Z puts back
 
     QWidget *m_bodyWidget = nullptr;
     QBoxLayout *m_body = nullptr;

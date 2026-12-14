@@ -48,6 +48,9 @@ add_library(obsbot_ui STATIC
     src/ui/FakePreviewSource.h src/ui/FakePreviewSource.cpp
     src/ui/PreviewWidget.h src/ui/PreviewWidget.cpp
     src/ui/Panels.h src/ui/Panels.cpp
+    src/ui/Jog.h src/ui/Jog.cpp
+    src/ui/SettingControls.h src/ui/SettingControls.cpp
+    src/ui/SettingsPanel.h src/ui/SettingsPanel.cpp
     src/ui/MainWindow.h src/ui/MainWindow.cpp
     resources/resources.qrc
 )
