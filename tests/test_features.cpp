@@ -634,10 +634,11 @@ private slots:
         QCOMPARE(r.client->state().mode, TrackMode::Off);
         QVERIFY(msgs.last().at(0).toString().contains("Tracking is off"));
         QTRY_COMPARE(r.fake->truth().mode, TrackMode::Off);
-        const QStringList calls = r.fake->calls();
         // The first target: a quarter second ahead at 10 deg/s, the tilt held.
-        const qsizetype move = calls.indexOf(QStringLiteral("gimbalMoveTo:14.5,-6.0@10.0,0.0"));
-        QVERIFY2(move >= 0, qPrintable(calls.join(' ')));
+        const QString first = QStringLiteral("gimbalMoveTo:14.5,-6.0@10.0,0.0");
+        QTRY_VERIFY2(r.fake->calls().contains(first), qPrintable(r.fake->calls().join(' ')));
+        const QStringList calls = r.fake->calls();
+        const qsizetype move = calls.indexOf(first);
         QVERIFY(calls.indexOf(QStringLiteral("setTrackMode:Off")) < move);
         r.client->stopGimbal();
         QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
