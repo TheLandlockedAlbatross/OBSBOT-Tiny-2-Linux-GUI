@@ -750,10 +750,12 @@ private slots:
         r.openPage(SettingsPanel::DevicePage);
         QVERIFY(r.panel()->sectionOf(Control::BootMode)->note()->isVisible());
         // The camera's own identity is shown.
-        QTRY_VERIFY(r.panel()->findChild<QLabel *>(QString(), Qt::FindChildrenRecursively) != nullptr);
-        bool sawSerial = false;
-        for (QLabel *l : r.panel()->findChildren<QLabel *>()) sawSerial = sawSerial || l->text().contains(QStringLiteral("FAKE00000000001"));
-        QVERIFY(sawSerial);
+        auto sawSerial = [&r]() {
+            for (QLabel *l : r.panel()->findChildren<QLabel *>())
+                if (l->text().contains(QStringLiteral("FAKE00000000001"))) return true;
+            return false;
+        };
+        QTRY_VERIFY(sawSerial());
     }
 
     // A change to a setting the camera stores can be undone, like a preset.
@@ -789,6 +791,31 @@ private slots:
         r.open(Control::Brightness)->slider()->setValue(80);
         QTRY_COMPARE(r.truth(Control::Brightness), std::optional<int>(80));
         QVERIFY(!r.win->undoLast());
+    }
+
+    // Undo of a camera change goes to the camera it was made on: after the
+    // camera is unplugged (and maybe another plugged in) there is nothing to
+    // undo, and nothing is written.
+    void cameraUndoDoesNotOutliveTheConnection()
+    {
+        Rig r;
+        r.connected();
+        r.openPage(SettingsPanel::MovementPage);
+        CameraPresetsCard *card = r.panel()->presetsCard();
+        card->saveButton(0)->click();
+        QTRY_COMPARE(r.client->cameraPresets().size(), 1);
+        QTRY_VERIFY(!r.client->isPending(CameraClient::FieldPresets));
+        QVERIFY(r.win->messageAction()->isVisible());
+        r.fake->unplug();
+        QTRY_VERIFY(!r.client->isConnected());
+        QVERIFY(!r.win->messageAction()->isVisible());
+        r.fake->plug();
+        r.connected();
+        r.fake->clearCalls();
+        QVERIFY(!r.win->undoLast());
+        QTest::qWait(100);
+        QCOMPARE(r.fake->setterCallCount(), 0);
+        QCOMPARE(r.client->cameraPresets().size(), 1);
     }
 
     // ---- layout -------------------------------------------------------------------------

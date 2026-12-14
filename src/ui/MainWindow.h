@@ -129,6 +129,7 @@ private:
     SettingsPanel *m_settingsPanel = nullptr;
     bool m_settingsOpen = false;
     std::function<void()> m_undo;  // the last thing Ctrl+Z puts back
+    bool m_undoInCamera = false;   // m_undo writes to the camera (not this app's positions)
 
     QWidget *m_bodyWidget = nullptr;
     QBoxLayout *m_body = nullptr;

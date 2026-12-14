@@ -94,10 +94,14 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
     connect(m_client, &CameraClient::respondingChanged, this, &MainWindow::refresh);
     connect(m_client, &CameraClient::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
     connect(m_client, &CameraClient::connectionChanged, this, [this](bool on) {
-        if (on)
+        if (on) {
             showMessage(QStringLiteral("Camera connected."), false);
-        else
+        } else {
+            // An undo of a camera change belongs to that camera; the next one
+            // plugged in may be another.
+            if (m_undoInCamera) m_undo = nullptr;
             showMessage(QStringLiteral("Camera disconnected. Plug it back in; it will be found automatically."), true);
+        }
     });
     connect(m_presets, &PresetsBar::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
     connect(m_tracking, &TrackingCard::message, this, [this](const QString &t, bool e) { showMessage(t, e); });
@@ -112,9 +116,11 @@ MainWindow::MainWindow(CameraClient *client, PreviewSource *preview, QSettings *
             return;
         }
         setUndo(t, [this, undo]() {
-            undo();
-            showMessage(QStringLiteral("Undone: put back as it was, in the camera."), false);
+            const bool ready = m_client->isConnected() && m_client->isResponding();
+            undo();  // when not ready, the client says why nothing was sent
+            if (ready) showMessage(QStringLiteral("Undone: put back as it was, in the camera."), false);
         });
+        m_undoInCamera = true;
     });
     connect(m_settingsPanel, &SettingsPanel::closeRequested, this, [this]() { setSettingsOpen(false); });
     connect(m_settingsPanel, &SettingsPanel::pageChanged, this, [this](SettingsPanel::Page p) {
@@ -524,6 +530,7 @@ void MainWindow::setSettingsOpen(bool open)
 void MainWindow::setUndo(const QString &text, std::function<void()> undo)
 {
     m_undo = std::move(undo);
+    m_undoInCamera = false;
     showMessage(text, false, QStringLiteral("Undo"), [this]() { undoLast(); });
 }
 
