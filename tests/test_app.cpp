@@ -8,6 +8,7 @@
 #include "SettingsPanel.h"
 
 #include <QFile>
+#include <QProcess>
 #include <QLockFile>
 #include <QScrollArea>
 #include <QSettings>
@@ -16,6 +17,7 @@
 #include <QThread>
 #include <QtTest>
 #include <atomic>
+#include <csignal>
 #include <thread>
 
 using namespace obsbot;
@@ -320,6 +322,34 @@ private slots:
         QCOMPARE(w.stallCount(), 1);
         QVERIFY(stalls.first().at(0).toLongLong() >= 190);
         QVERIFY(w.worstGapMs() >= 190);
+    }
+    // A terminal closing (SIGHUP), Ctrl+C and kill all close the window the
+    // orderly way: a held move is stopped and settings saved, exit code 0.
+    void signalsCloseTheAppInOrder_data()
+    {
+        QTest::addColumn<int>("sig");
+        QTest::newRow("SIGHUP") << int(SIGHUP);
+        QTest::newRow("SIGTERM") << int(SIGTERM);
+        QTest::newRow("SIGINT") << int(SIGINT);
+    }
+    void signalsCloseTheAppInOrder()
+    {
+        QFETCH(int, sig);
+        QTemporaryDir dir;
+        QProcess p;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        p.setProcessEnvironment(env);
+        p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        p.start(QStringLiteral(OBSBOT_CLIENT_BIN),
+                {QStringLiteral("--fake-camera"), QStringLiteral("--settings"), dir.filePath(QStringLiteral("s.ini"))});
+        QVERIFY(p.waitForStarted());
+        QTest::qWait(1500);  // up and connected to the simulated camera
+        QCOMPARE(p.state(), QProcess::Running);
+        ::kill(pid_t(p.processId()), sig);
+        QVERIFY(p.waitForFinished(5000));
+        QCOMPARE(p.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(p.exitCode(), 0);
     }
 };
 

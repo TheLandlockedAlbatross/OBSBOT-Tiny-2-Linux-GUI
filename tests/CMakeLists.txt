@@ -29,6 +29,8 @@ obsbot_add_test(test_settings_ui)
 target_link_libraries(test_settings_ui PRIVATE Qt6::GuiPrivate)
 obsbot_add_test(test_app)
 target_link_libraries(test_app PRIVATE obsbot_app)
+target_compile_definitions(test_app PRIVATE OBSBOT_CLIENT_BIN="$<TARGET_FILE:obsbot-client>")
+add_dependencies(test_app obsbot-client)
 
 if(OBSBOT_WITH_SDK)
     obsbot_add_test(test_sdkmapping)
