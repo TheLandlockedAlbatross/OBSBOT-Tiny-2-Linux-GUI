@@ -31,6 +31,8 @@ target_link_libraries(test_app PRIVATE obsbot_app)
 if(OBSBOT_WITH_SDK)
     obsbot_add_test(test_sdkmapping)
     target_link_libraries(test_sdkmapping PRIVATE obsbot_sdkmap)
+    obsbot_add_test(test_sdkcalls)
+    target_link_libraries(test_sdkcalls PRIVATE obsbot_sdkmap)
 endif()
 
 # Real-camera smoke test (opt-in; needs the camera plugged in).

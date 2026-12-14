@@ -47,7 +47,6 @@ public:
 
 private:
     static Result check(int rc, const char *what);
-    Result setSdkControl(Control c, int value);
     V4l2Controls m_v4l2;
 
     std::shared_ptr<Device> m_dev;

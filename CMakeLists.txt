@@ -75,7 +75,7 @@ if(OBSBOT_WITH_SDK)
     find_library(OBSBOT_SDK_LIB NAMES dev PATHS "${OBSBOT_SDK_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
 
     # Status mapping only reads SDK structs, so it needs the headers but not libdev.
-    add_library(obsbot_sdkmap STATIC src/sdk/SdkStatusMapping.h src/sdk/SdkStatusMapping.cpp)
+    add_library(obsbot_sdkmap STATIC src/sdk/SdkStatusMapping.h src/sdk/SdkStatusMapping.cpp src/sdk/SdkCalls.h)
     target_include_directories(obsbot_sdkmap PUBLIC src/sdk "${OBSBOT_SDK_DIR}/include")
     target_link_libraries(obsbot_sdkmap PUBLIC obsbot_core)
 

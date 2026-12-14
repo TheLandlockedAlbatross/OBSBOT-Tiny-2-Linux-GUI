@@ -619,6 +619,79 @@ private slots:
         QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Refused);
     }
 
+    void backendWithoutTheNewFeatures()
+    {
+        // A backend that implements only the phase 1 calls: the interface's
+        // defaults say "unsupported" and the app copes.
+        struct Basic : ICameraBackend {
+            void start(DevicesChanged) override {}
+            void stop() override {}
+            std::optional<DeviceInfo> findDevice() override
+            {
+                DeviceInfo i;
+                i.serial = QStringLiteral("BASIC");
+                return i;
+            }
+            Result readStatus(CameraState &s) override
+            {
+                s.run = RunState::Awake;
+                s.mode = TrackMode::Off;
+                s.zoomKnown = true;
+                s.zoom = 1.0;
+                return {};
+            }
+            Result readGimbal(double &y, double &p) override
+            {
+                y = p = 0;
+                return {};
+            }
+            Result setTrackMode(TrackMode) override { return {}; }
+            Result setZoom(double) override { return {}; }
+            Result setAutoZoom(bool) override { return {}; }
+            Result setFov(Fov) override { return {}; }
+            Result aim(double, double) override { return {}; }
+            Result recentre() override { return {}; }
+            Result setAwake(bool) override { return {}; }
+        };
+        Basic b;
+        ControlCapsArray caps;
+        caps[0].supported = true;
+        b.readCapabilities(caps);
+        QVERIFY(!caps[0].supported);
+        CameraState st;
+        QCOMPARE(b.readControls(allControlSet(), st).code, kUnsupportedCode);
+        QCOMPARE(b.setControl(Control::Hdr, 1).code, kUnsupportedCode);
+        QCOMPARE(b.gimbalSpeed(1, 1).code, kUnsupportedCode);
+        QCOMPARE(b.gimbalStop().code, kUnsupportedCode);
+        QList<CameraPreset> l;
+        QCOMPARE(b.readCameraPresets(l).code, kUnsupportedCode);
+        QCOMPARE(b.storeCameraPreset({}).code, kUnsupportedCode);
+        QCOMPARE(b.deleteCameraPreset(0).code, kUnsupportedCode);
+        QCOMPARE(b.renameCameraPreset(0, {}).code, kUnsupportedCode);
+        QCOMPARE(b.gotoCameraPreset(0).code, kUnsupportedCode);
+        GimbalPosition g;
+        QCOMPARE(b.readBootPosition(g).code, kUnsupportedCode);
+        QCOMPARE(b.setBootPosition({}).code, kUnsupportedCode);
+        QCOMPARE(b.gotoBootPosition().code, kUnsupportedCode);
+        QCOMPARE(b.resetBootPosition().code, kUnsupportedCode);
+
+        CameraClient c(std::make_unique<Basic>());
+        c.setControllerTiming(Rig::timing());
+        c.start();
+        QTRY_VERIFY(c.isConnected());
+        QTest::qWait(150);
+        QVERIFY(c.canControl());
+        for (Control k : allControls()) QVERIFY(!c.isSupported(k));
+        QVERIFY(!c.cameraPresetsKnown());
+        QCOMPARE(c.bootPosition(), std::nullopt);
+        QSignalSpy failed(&c, &CameraClient::fieldFailed);
+        c.setGimbalSpeed(10, 0);
+        QTRY_VERIFY(!c.isGimbalMoving());  // refused: renewals stop
+        c.setBootPositionHere();
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().at(1).value<FailureKind>(), FailureKind::Unsupported);
+    }
+
     void unsupportedPresetsAreReported()
     {
         // A backend without presets (the interface's defaults).
