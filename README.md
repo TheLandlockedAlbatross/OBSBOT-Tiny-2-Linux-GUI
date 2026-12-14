@@ -191,13 +191,16 @@ including ones no test runs (`main.cpp`, and `SdkBackend.cpp`, which needs the
 camera); the headline total leaves out the test doubles `FakeBackend` and
 `FakePreviewSource`. Every test fails on an unexpected Qt warning.
 
-`build/tests/hw_smoke [motion] [settings] [features]` drives the real camera.
+`build/tests/hw_smoke [motion] [settings] [features] [killsafe]` drives the real camera.
 motion: tracking off/group/human, aim, a coalesced drag, recentre, zoom,
 sleep/wake. settings: every writable setting the camera reports is changed to
 another valid value, read back and put back, then all are compared with the
 start. features: gimbal speed, the dead-man stop, FOV read as zoom, a preset
 in a free slot (save, rename, go, delete), the start position (set, then put
 back exactly), and the camera's own digital zoom. Everything is restored.
+killsafe (only when named) holds a move right at 20 °/s for 1.5 s from yaw 0
+and exits on the spot with no stop: read the camera afterwards with `obsbot
+status`; it should rest near yaw 30-35, not keep turning.
 Register it with CTest via `-DOBSBOT_HW_TESTS=ON`.
 
 ## Feature matrix (Tiny 2, firmware 6.0.10.1)
@@ -236,7 +239,7 @@ and restored on the real camera by `hw_smoke` or the probes.
 | Voice language | same | Chinese / English | y (~1-2 s) | ? | y |
 | Voice zoom level | same | 0..100 % | y | ? | y |
 | Reverse pan direction | SDK `aiSetGimbalYawDirReverseR` | on/off | y | ? | y |
-| Gimbal speed + stop | SDK `aiSetGimbalSpeedCtrlR`, `aiSetGimbalStop` | ±60 °/s, dead-man 600 ms | position | - | y |
+| Hold-to-move + stop | SDK `gimbalSetSpeedPositionR` (look-ahead targets), `aiSetGimbalStop` | ±60 °/s, dead-man 600 ms | position | - | y |
 | Camera presets (3 slots) | SDK `ai*GimbalPreset*R` | save, rename, go, delete | y | designed to | y |
 | Start position | SDK `ai*GimbalBootPosR` | set, go, reset | y | designed to | y (reset not run) |
 | Tracking at power-on | SDK `cameraSetBootModeU` | tracking modes | y | yes | y |
@@ -283,13 +286,22 @@ in `Controls.h`):
 Gimbal:
 
 * `setGimbalSpeed(yawDegPerS, pitchDegPerS)` (±60; renewed every 250 ms
-  while held, the worker stops the camera 600 ms after the last renewal, at
+  while held). The camera is never given a bare speed: the firmware runs one
+  until told otherwise, with no dead-man of its own (measured: a killed
+  `obsbot speed` left it turning to its end stop). Instead the worker reads
+  the gimbal every 100 ms and sends a target 250 ms ahead at the held speed
+  (`gimbalSetSpeedPositionR`, target plus reference speed; yaw within ±120
+  there; `OBSBOT_HOLD_CALL=angle` uses `aiSetGimbalMotorAngleR` instead, at
+  the camera's own speed). If the app is killed or the worker stalls, the
+  camera arrives at the last target and rests: at most 0.25 s of travel,
+  15° at full speed. Targets never go past 55° down. The worker stops the
+  camera 600 ms after the last renewal, at
   55° down, when the tilt cannot be read during a downward move, and before
   it gives up on a camera that stopped answering; a downward move does not
   start within one guard period of the limit), `stopGimbal()`,
   `isGimbalMoving()`, signal `gimbalSpeedStopped(bool atLimit)`, after which
-  the client stops renewing. Turns tracking off first, like aim. A crashed or
-  killed app cannot stop the camera: it keeps turning until told otherwise.
+  the client stops renewing. Turns tracking off first, like aim. SIGHUP,
+  SIGTERM and SIGINT close the app in order (the move is stopped).
 
 Camera presets (the camera's own three slots; `kCameraPresetSlots`,
 `kCameraPresetNameMax` = 63 UTF-8 bytes):
