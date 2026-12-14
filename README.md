@@ -2,7 +2,9 @@
 
 A Qt 6 desktop client for the OBSBOT Tiny 2 webcam on Linux: live preview,
 tracking on/off and framing, gimbal aim, zoom, auto-zoom, field of view,
-sleep/wake, and four saved positions. Red-and-black theme. English UI.
+sleep/wake, four saved positions, and a settings panel with every setting
+the camera reports, hold-to-move, its three preset slots and its start
+position. Red-and-black theme. English UI.
 
 ## Build and run
 
@@ -19,7 +21,8 @@ Useful flags (`--help` lists all):
 | Flag | What it does |
 |---|---|
 | `--fake-camera` | simulated camera and picture, no hardware needed |
-| `--fake-state S` | `connected`, `manual`, `disconnected`, `searching`, `asleep`, `busy`, `error` |
+| `--fake-state S` | `connected`, `manual`, `disconnected`, `searching`, `asleep`, `busy`, `error`, `settings-pending` (slow camera, HDR waiting), `settings-failures` (refusals, an error, a missing setting), `presets` (camera presets and a start position) |
+| `--settings-page P[:KEY]` | open the settings panel on `picture`, `ai`, `movement` or `device`, scrolled to setting KEY (e.g. `picture:hdr`) |
 | `--screenshot PNG --size WxH --delay MS` | render the window to a PNG and exit (use with `QT_QPA_PLATFORM=offscreen`) |
 | `--no-preview` | start with the picture off (frees the video for other apps) |
 | `--watch-stalls` | print any UI-thread stall over 60 ms, and the worst gap at exit |
@@ -32,17 +35,58 @@ Only one instance runs against the real camera at a time (lock in `$XDG_RUNTIME_
 | Key | Action | Key | Action |
 |---|---|---|---|
 | T | tracking on/off | F | next framing |
-| arrows | aim (Shift: 10° steps) | C, Home | recentre |
+| arrows | aim; hold to keep moving (Shift: bigger, faster) | C, Home | recentre |
 | + / − | zoom | 0 | zoom 1× |
 | A | auto-zoom on/off | V | next field of view |
 | 1–4 | go to position | Ctrl+1–4 | save position |
 | Shift+S | sleep / wake | S | wake |
-| Ctrl+Z | undo the last save | P | preview on/off |
+| Ctrl+Z | undo the last save or preset change | P | preview on/off |
 | M | mirror preview | ?, F1 | shortcut sheet (Esc closes) |
+| Ctrl+, | settings panel open/closed | Esc | close sheet, then settings |
 
 Tab moves between controls (white ring); inside a group of options the arrow
 keys move between them. The aim pad moves the camera only when dragged
-(Shift for fine steps); a double-click recentres.
+(Shift for fine steps); a double-click recentres. A tap on an arrow key or
+arrow button is one step; held for 0.3 s it moves at a steady speed until it
+is let go or the window loses focus. Nothing persistent has a bare-key shortcut.
+
+## Settings panel
+
+Where: a **Settings** button in the header (Ctrl+,) swaps the right-hand
+cards for a panel with four pages, Picture, AI, Movement and Device; Done or
+Esc swaps back. The picture stays in view the whole time, because most
+settings change it. In a wide window the panel sits beside the picture; in a
+narrow or tall tile it goes below a smaller picture and the Positions bar
+steps aside. No dialogs: renaming happens in place, and changes stored in the
+camera have Undo in the footer (and Ctrl+Z).
+
+Why this shape: the main view stays as approved (tracking, aim, zoom and
+positions are what people use every minute); the fifty-odd settings are
+grouped by what they change, not by how the camera stores them, and each page
+is short enough to scan. A side panel rather than a second window keeps it
+one action away in a tiled window manager.
+
+* Each row is built from the settings table (`Controls.cpp`): a switch, a
+  row of options (three or fewer short choices), a list, or a slider with its
+  value in the camera's units and a Reset to the camera's default. A new
+  table row appears without UI code (`ControlPresentation` in
+  `SettingControls.cpp` only adjusts the editor or adds a note).
+* A row shows what the camera reports. A change is dashed and italic until
+  confirmed; "Waiting 2 s" while the camera's 3 s HDR spacing holds it; a
+  failure stays under the row in red words ("The camera kept face focus at
+  On."). A setting that does nothing now says why ("Only used with manual
+  exposure. Exposure is automatic now."). A setting the camera lacks reads
+  "Not on this camera"; one it only reports reads "· read only".
+* Sections whose values the camera keeps across unplugging are marked
+  "Stored in the camera".
+* Movement: a hold-to-move pad (speed grows with distance from the centre),
+  the camera's three presets (Go, Save, Rename, Delete, each undoable) kept
+  apart from the app's four Positions, and the start position (Go there, Set
+  to current view, Reset; undoable).
+* Zoom & view: a field of view is a crop the camera reports as zoom, so the
+  card shows "Reads as 1.45× zoom" under 65°, and after a later zoom it shows
+  "Zoomed in past 65°" or "Between two views" instead of a view the picture
+  no longer has.
 
 ## Colours
 
@@ -81,7 +125,8 @@ the one thing to do in an overlay (Wake, Try again, Show preview) a white button
   file), not in the camera. The camera's own three preset slots and its
   start position are separate, in the core API below.
 * A second launch raises the running window (local socket next to the
-  instance lock) and exits.
+  instance lock) and exits. On Wayland it passes its `XDG_ACTIVATION_TOKEN`
+  along so the compositor lets the running window take focus.
 * Qt Multimedia's FFmpeg plugin is told to use no GPU video devices unless
   `QT_FFMPEG_DECODING_HW_DEVICE_TYPES` / `..._ENCODING_...` are set already:
   it otherwise loads CUDA, VA-API, LLVM and the GL drivers when the camera
@@ -111,7 +156,10 @@ src/sdk    SdkBackend (libdev), SdkStatusMapping (SDK structs -> CameraState),
            tested against a recording device)
 src/ui     Theme (single colour table + resources/theme.qss), MainWindow,
            Panels (Tracking, Aim, Zoom & view cards, Positions bar), AimPad,
-           PreviewWidget, PreviewSource (capture + decode on their own threads)
+           PreviewWidget, PreviewSource (capture + decode on their own threads),
+           SettingsPanel (pages, camera presets, start position),
+           SettingControls (one ControlRow per table row, ToggleSwitch,
+           value formatting), Jog (hold-to-move: Jogger, JogPad)
 src/app    main.cpp: flags, startup, orderly shutdown; AppSupport: instance
            lock and raise channel, stall watcher, software video default
 ```
@@ -125,7 +173,8 @@ needs its control id in `V4l2Controls::cid()`, an SDK one a case in
 feature: add a `Command::Kind` (and its channel), a method on
 `ICameraBackend` with implementations in `SdkBackend` and `FakeBackend`, a
 case in `CameraController::run()`, a request method on `CameraClient` (with a
-hold field if it should show pending state), and a control in `Panels.cpp`.
+hold field if it should show pending state), and a control in `Panels.cpp`
+or `SettingsPanel.cpp`.
 
 ## Tests and coverage
 
@@ -219,6 +268,8 @@ in `Controls.h`):
 * `controlCaps(c)` → `ControlCaps{supported, readable, writable, min, max,
   step, def}` as the camera reports them; `isSupported(c)`, `isWritable(c)`,
   `canSetControl(c)` (connected, answering, writable).
+* `controlWaitMs(c)`: while a change waits for the setting's minimum
+  interval (HDR), how long until it is sent; 0 otherwise.
 * `controlValue(c)` (shown: pending value while one is in flight),
   `deviceControlValue(c)` (what the camera reports), `isPending(c)`,
   `controlTakesEffect(c)` (false while its automatic mode is on).
@@ -243,6 +294,8 @@ Camera presets (the camera's own three slots; `kCameraPresetSlots`,
 * `saveCameraPreset(slot, name)` (current view), `renameCameraPreset(slot,
   name)`, `deleteCameraPreset(slot)`, `gotoCameraPreset(slot)` (turns
   tracking off first). Pending through `isPending(FieldPresets)`.
+  `restoreCameraPreset(CameraPreset)` writes a slot back exactly as it was
+  (name and position), for Undo.
 
 Start position:
 
@@ -261,5 +314,3 @@ Other:
 * `DeviceInfo::name` (the camera's name, e.g. `OBSBOT_XXXXXXXXXXXXXX`).
 * `app::InstanceChannel`, `app::raiseWindow()`, `app::preferSoftwareVideo()`
   (`src/app/AppSupport.h`).
-
-Not done for the UI: no widgets use any of this yet.
