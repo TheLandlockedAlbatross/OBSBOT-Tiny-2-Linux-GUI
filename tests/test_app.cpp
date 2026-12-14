@@ -178,6 +178,18 @@ private slots:
         second.join();
         QCOMPARE(answer.load(), 1);
         QCOMPARE(raised.size(), 1);
+        QCOMPARE(raised.first().at(0).toString(), QString());
+        // The second launch's activation token reaches the first (Wayland
+        // focus needs it); junk is dropped, not passed on.
+        answer = -1;
+        std::thread third([&] { answer = InstanceChannel(dir.path()).notifyRunning(2000, QStringLiteral("hypr-123_abc")) ? 1 : 0; });
+        QTRY_VERIFY(answer != -1);
+        third.join();
+        QTRY_COMPARE(raised.size(), 2);
+        QCOMPARE(raised.at(1).at(0).toString(), QStringLiteral("hypr-123_abc"));
+        QCOMPARE(InstanceChannel::cleanToken("a b"), QString());
+        QCOMPARE(InstanceChannel::cleanToken(QByteArray(600, 'x')), QString());
+        QCOMPARE(InstanceChannel::cleanToken("tok\n"), QString());
     }
 
     void raisingShowsAHiddenOrMinimisedWindow()
@@ -186,7 +198,10 @@ private slots:
         QTest::ignoreMessage(QtWarningMsg, "This plugin does not support raise()");
         QTest::ignoreMessage(QtWarningMsg, "This plugin does not support raise()");
         QWidget w;
-        raiseWindow(w);
+        const QByteArray old = qgetenv("XDG_ACTIVATION_TOKEN");
+        raiseWindow(w, QStringLiteral("token-1"));
+        QCOMPARE(qgetenv("XDG_ACTIVATION_TOKEN"), QByteArray("token-1"));  // offscreen does not consume it
+        old.isEmpty() ? void(qunsetenv("XDG_ACTIVATION_TOKEN")) : void(qputenv("XDG_ACTIVATION_TOKEN", old));
         QVERIFY(w.isVisible());
         w.showMinimized();
         raiseWindow(w);

@@ -113,7 +113,8 @@ int main(int argc, char **argv)
     if (opt.noPreview) app::startWithoutPreview(window, *settings);
     if (opt.size.isValid()) window.resize(opt.size);
     new PreviewWindowWatcher(preview.get(), &window);  // owned by the window
-    QObject::connect(&channel, &app::InstanceChannel::raiseRequested, &window, [&window]() { app::raiseWindow(window); });
+    QObject::connect(&channel, &app::InstanceChannel::raiseRequested, &window,
+                     [&window](const QString &token) { app::raiseWindow(window, token); });
     window.show();   // the window is up before the camera is found
     client.start();
 

@@ -158,10 +158,11 @@ bool InstanceChannel::listen()
     connect(m_server, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket *c = m_server->nextPendingConnection()) {
             connect(c, &QLocalSocket::readyRead, c, [this, c]() {
-                if (c->readAll().contains("raise")) {
+                const QByteArray line = c->readAll().trimmed();
+                if (line.startsWith("raise")) {
                     c->write("ok\n");
                     c->flush();
-                    emit raiseRequested();
+                    emit raiseRequested(cleanToken(line.mid(5).trimmed()));
                 }
                 c->disconnectFromServer();
             });
@@ -171,18 +172,35 @@ bool InstanceChannel::listen()
     return true;
 }
 
-bool InstanceChannel::notifyRunning(int timeoutMs) const
+QString InstanceChannel::defaultActivationToken()
+{
+    return qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+}
+
+QString InstanceChannel::cleanToken(const QByteArray &raw)
+{
+    if (raw.size() > 512) return {};
+    for (char ch : raw)
+        if (ch <= ' ' || ch > '~') return {};
+    return QString::fromLatin1(raw);
+}
+
+bool InstanceChannel::notifyRunning(int timeoutMs, const QString &token) const
 {
     QLocalSocket s;
     s.connectToServer(m_path);
     if (!s.waitForConnected(timeoutMs)) return false;
-    s.write("raise\n");
+    const QString t = cleanToken(token.toLatin1());
+    s.write(t.isEmpty() ? QByteArray("raise\n") : "raise " + t.toLatin1() + "\n");
     if (!s.waitForBytesWritten(timeoutMs)) return false;
     return s.waitForReadyRead(timeoutMs) && s.readAll().startsWith("ok");
 }
 
-void raiseWindow(QWidget &window)
+void raiseWindow(QWidget &window, const QString &activationToken)
 {
+    // Qt's Wayland activation reads (and then clears) this variable when the
+    // window asks for focus.
+    if (!activationToken.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", activationToken.toLatin1());
     if (window.isMinimized()) window.setWindowState(window.windowState() & ~Qt::WindowMinimized);
     window.show();
     window.raise();

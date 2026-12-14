@@ -62,11 +62,18 @@ public:
     // holds the instance lock). False if the socket cannot be created.
     bool listen();
     // Second instance: ask the running one to raise its window. True if it
-    // answered within the timeout.
-    bool notifyRunning(int timeoutMs = 1000) const;
+    // answered within the timeout. `token` is the second launch's activation
+    // token (XDG_ACTIVATION_TOKEN, given by the launcher): on Wayland only a
+    // token from a fresh user action lets the running window take focus.
+    bool notifyRunning(int timeoutMs = 1000, const QString &token = defaultActivationToken()) const;
     QString path() const { return m_path; }
+    // This process's activation token, if the launcher gave one.
+    static QString defaultActivationToken();
+    // A token as passed over the socket: printable ASCII, at most 512 bytes;
+    // anything else is dropped (empty).
+    static QString cleanToken(const QByteArray &raw);
 signals:
-    void raiseRequested();
+    void raiseRequested(const QString &token);
 
 private:
     QString m_path;
@@ -74,8 +81,9 @@ private:
 };
 
 // Show a window that may be hidden or minimised, in front, with focus where
-// the window system allows it.
-void raiseWindow(QWidget &window);
+// the window system allows it. A non-empty activation token (from the second
+// launch) is handed to Qt's Wayland activation, which uses it once.
+void raiseWindow(QWidget &window, const QString &activationToken = {});
 
 // Qt Multimedia's FFmpeg plugin loads every GPU video driver it can find
 // (CUDA, VA-API, VDPAU, EGL) as soon as the camera list is first read, about
