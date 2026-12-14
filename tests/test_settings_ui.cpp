@@ -609,6 +609,71 @@ private slots:
         QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
     }
 
+    // The worker stops the camera on its own (here: the tilt limit). The UI's
+    // hold ends with it: the key still being held does not restart the move,
+    // and letting it go later sends nothing more. While moving, a second
+    // direction adds to the first; dragging on the pad changes the speed.
+    void workerStopEndsTheHoldAndMovesCombine()
+    {
+        Rig r({}, {1280, 840}, TrackMode::Off, [](FakeBackend &f, CameraClient &) {
+            CameraState t = f.truth();
+            t.pitch = 45;
+            f.setTruth(t);
+        });
+        r.connected();
+        r.win->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(r.win.get()));
+        Jogger *j = r.win->aimCard()->jogger();
+        j->setHoldDelayMs(60);
+        QSignalSpy moving(j, &Jogger::movingChanged);
+        QTest::keyPress(r.win.get(), Qt::Key_Down);
+        QTRY_VERIFY(r.fake->pitchSpeed() > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!r.client->isGimbalMoving(), 3000);
+        QCOMPARE(r.fake->pitchSpeed(), 0.0);
+        QVERIFY(!j->isHeld());
+        QVERIFY(r.fake->truth().pitch <= kPitchMax + 0.5);
+        QVERIFY(r.win->messageLabel()->text().contains(QStringLiteral("sleep gesture")));
+        QVERIFY(!moving.isEmpty() && !moving.last().at(0).toBool());
+        r.fake->clearCalls();
+        QTest::qWait(200);
+        QTest::keyRelease(r.win.get(), Qt::Key_Down);
+        QTest::qWait(100);
+        QCOMPARE(r.callsLike("gimbalSpeed"), 0);
+        QCOMPARE(r.callsLike("aim"), 0);
+
+        // Two directions at once, then let go of both.
+        QTest::keyPress(r.win.get(), Qt::Key_Left);
+        QTRY_VERIFY(r.fake->yawSpeed() != 0.0);
+        QTest::keyPress(r.win.get(), Qt::Key_Up);
+        QTRY_VERIFY(r.fake->pitchSpeed() < 0);
+        QVERIFY(r.fake->yawSpeed() != 0.0);
+        QTest::keyRelease(r.win.get(), Qt::Key_Left);
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
+        QVERIFY(r.client->isGimbalMoving());
+        QTest::keyRelease(r.win.get(), Qt::Key_Up);
+        QVERIFY(!r.client->isGimbalMoving());
+        QTRY_COMPARE(r.fake->pitchSpeed(), 0.0);
+
+        // The pad: dragging toward the centre slows it, into the centre stops it.
+        r.openPage(SettingsPanel::MovementPage);
+        JogPad *pad = r.panel()->jogPad();
+        const int cy = pad->height() / 2;
+        QTest::mousePress(pad, Qt::LeftButton, {}, QPoint(pad->width() - 4, cy));
+        QTRY_VERIFY(std::abs(r.fake->yawSpeed()) > 40);
+        auto drag = [pad](QPoint at) {
+            QMouseEvent e(QEvent::MouseMove, at, pad->mapToGlobal(at), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(pad, &e);
+        };
+        drag(QPoint(pad->width() * 3 / 4, cy));
+        QTRY_VERIFY(std::abs(r.fake->yawSpeed()) > 0 && std::abs(r.fake->yawSpeed()) < 30);
+        QVERIFY(!pad->grab().isNull());  // paints the hold (line, knob, speed)
+        drag(QPoint(pad->width() / 2, cy));
+        QVERIFY(!r.client->isGimbalMoving());
+        QTRY_COMPARE(r.fake->yawSpeed(), 0.0);
+        QTest::mouseRelease(pad, Qt::LeftButton, {}, QPoint(pad->width() / 2, cy));
+        QVERIFY(!r.client->isGimbalMoving());
+    }
+
     // ---- camera presets and start position -------------------------------------------
 
     void cameraPresetsSaveRenameDeleteAndUndo()
