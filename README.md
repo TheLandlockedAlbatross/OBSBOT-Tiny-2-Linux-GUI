@@ -63,22 +63,42 @@ the one thing to do in an overlay (Wake, Try again, Show preview) a white button
 * Single-person tracking (full body, upper body, close-up, …) only engages
   when the camera sees a person. Otherwise the Tiny 2 drops back to off within
   ~0.3 s; the app reports that instead of pretending. Group mode engages without one.
-* The Tiny 2 does not report auto-zoom, and reports field of view only in
-  some modes. When it does not, the control says "Not reported" until you
-  set it, then "Set by this app".
+* The Tiny 2 does not report auto-zoom. Its field of view is a crop that it
+  reports as zoom (measured): 78° reads as 1.15x and 65° as 1.45x, and a zoom
+  request afterwards makes it report "no field of view" (shown as not
+  reported). Choosing a field of view therefore shows the zoom it will read
+  as at once, as pending. One state is not visible: a digital zoom set before
+  86° is chosen stays in the picture (V4L2 `zoom_absolute`) while the status
+  reads 1.00x.
+* HDR switches are spaced at least 3 s apart by the worker: the camera reads
+  back a quicker second switch and then undoes it (measured).
 * Tilting a Tiny 2 more than ~70° down is its sleep gesture, so manual aim
   stops at 55° down.
 * Directions were checked against the real picture: positive yaw turns toward
   the left of the unmirrored image, positive pitch looks down. The aim pad and
   arrow keys follow what you see (they account for the mirror setting).
-* Positions are stored by this app (pan, tilt, zoom in the settings file), not
-  in the camera, so saving one changes nothing on the device.
+* The Positions bar is stored by this app (pan, tilt, zoom in the settings
+  file), not in the camera. The camera's own three preset slots and its
+  start position are separate, in the core API below.
+* A second launch raises the running window (local socket next to the
+  instance lock) and exits.
+* Qt Multimedia's FFmpeg plugin is told to use no GPU video devices unless
+  `QT_FFMPEG_DECODING_HW_DEVICE_TYPES` / `..._ENCODING_...` are set already:
+  it otherwise loads CUDA, VA-API, LLVM and the GL drivers when the camera
+  list is first read. Measured on this machine: 211 MB resident without, 118
+  MB with. The preview decodes the camera's MJPEG on the CPU either way.
 
 ## Layout of the code
 
 ```
 src/core   camera model, no SDK and no widgets
-  CameraTypes      value types (CameraState, TrackMode, Fov), unit mappings
+  CameraTypes      value types (CameraState, TrackMode, Fov, CameraPreset,
+                   GimbalPosition, FailureKind), unit mappings
+  Controls         the settings table: one row per setting (group, kind,
+                   source, range, unit, choices, read-only, persistence)
+  V4l2Controls     image settings via ioctl on the Tiny 2's own video node
+                   (found by USB id 3564:fef8); opens and closes per call,
+                   never starts a stream
   ICameraBackend   the seam: synchronous camera calls, worker thread only
   FakeBackend      simulated camera (tests, --fake-camera)
   Command          one request; Kind + channel
@@ -86,17 +106,23 @@ src/core   camera model, no SDK and no widgets
   CameraClient     UI-thread facade: coalescing, optimistic state, messages
   Coalescer        latest-wins, one in flight per channel
   PresetStore      saved positions in QSettings
-src/sdk    SdkBackend (libdev) and SdkStatusMapping (SDK structs -> CameraState)
+src/sdk    SdkBackend (libdev), SdkStatusMapping (SDK structs -> CameraState),
+           SdkCalls (which SDK call each setting/preset makes; templates
+           tested against a recording device)
 src/ui     Theme (single colour table + resources/theme.qss), MainWindow,
            Panels (Tracking, Aim, Zoom & view cards, Positions bar), AimPad,
            PreviewWidget, PreviewSource (capture + decode on their own threads)
-src/app    main.cpp: flags, startup, orderly shutdown
+src/app    main.cpp: flags, startup, orderly shutdown; AppSupport: instance
+           lock and raise channel, stall watcher, software video default
 ```
 
 Threads: UI; `camera-worker` (all SDK calls); `preview-capture` (QCamera);
 `preview-convert` (JPEG decode and scaling). The UI thread only paints.
 
-Adding a camera feature: add a `Command::Kind` (and its channel), a method on
+Adding a setting: add a row to the table in `Controls.cpp`; a V4L2 one also
+needs its control id in `V4l2Controls::cid()`, an SDK one a case in
+`SdkCalls.h` (and its read in `SdkStatusMapping`). Adding another camera
+feature: add a `Command::Kind` (and its channel), a method on
 `ICameraBackend` with implementations in `SdkBackend` and `FakeBackend`, a
 case in `CameraController::run()`, a request method on `CameraClient` (with a
 hold field if it should show pending state), and a control in `Panels.cpp`.
@@ -115,14 +141,125 @@ including ones no test runs (`main.cpp`, and `SdkBackend.cpp`, which needs the
 camera); the headline total leaves out the test doubles `FakeBackend` and
 `FakePreviewSource`. Every test fails on an unexpected Qt warning.
 
-`build/tests/hw_smoke` drives the real camera (tracking off/group/human,
-aim, a coalesced drag, recentre, zoom, sleep/wake) and puts tracking mode, pan,
-tilt, zoom and sleep state back. It does not touch boot mode, auto-sleep, field of view or auto-zoom.
+`build/tests/hw_smoke [motion] [settings] [features]` drives the real camera.
+motion: tracking off/group/human, aim, a coalesced drag, recentre, zoom,
+sleep/wake. settings: every writable setting the camera reports is changed to
+another valid value, read back and put back, then all are compared with the
+start. features: gimbal speed, the dead-man stop, FOV read as zoom, a preset
+in a free slot (save, rename, go, delete), the start position (set, then put
+back exactly), and the camera's own digital zoom. Everything is restored.
 Register it with CTest via `-DOBSBOT_HW_TESTS=ON`.
 
-## Not in phase 1
+## Feature matrix (Tiny 2, firmware 6.0.10.1)
 
-Firmware update, virtual camera, gamepad, image settings (exposure, white
-balance, focus, HDR, anti-flicker), gesture and voice control, hand-tracking
-and zone settings, the camera's own preset slots, boot mode and auto-sleep,
-sleep background images, tray icon.
+"Read back": the app reads the value from the camera (not from what it
+sent). "Persists": kept across a power cycle. Only boot mode, the start
+position and the presets are designed to persist; replugging was not tested
+for anything (it would cut a call), so the rest is "?". "HW": set, read back
+and restored on the real camera by `hw_smoke` or the probes.
+
+| Feature | Driven by | Range | Read back | Persists | HW |
+|---|---|---|---|---|---|
+| Brightness, contrast, saturation, hue, sharpness | V4L2 | 0..100 | y | ? | y |
+| Automatic white balance | V4L2 | on/off | y | ? | y |
+| White balance temperature (when auto is off) | V4L2 | 2000..10000 K, step 100 | y | ? | y |
+| Exposure mode | V4L2 `auto_exposure` | auto / manual / aperture priority | y | ? | y |
+| Shutter time (manual exposure) | V4L2 | 1..2500 ×100 µs | y | ? | y (probe) |
+| Gain (manual exposure) | V4L2 | 1..64 | y | ? | y (probe) |
+| Exposure compensation | V4L2 `backlight_compensation` | -9..9 (thirds) | y | ? | y |
+| Lower frame rate in low light | V4L2 `exposure_dynamic_framerate` | on/off | y | ? | y |
+| Anti-flicker | V4L2 `power_line_frequency` | off / 50 / 60 Hz ("auto" refused) | y | ? | y |
+| Autofocus | V4L2 | on/off | y | ? | y |
+| Focus position (autofocus off) | V4L2 | 0..100 | y | ? | y (probe) |
+| HDR | SDK `cameraSetWdrR` | on/off, 3 s apart | y | ? | y |
+| Face exposure | SDK `cameraSetFaceAER` | on/off | y | ? | y |
+| Face focus | SDK `cameraSetFaceFocusR` | on/off | y | ? | partly: off held once, refused twice since |
+| Mirror (in the camera) | SDK `cameraSetImageFlipHorizonU` | on/off | y | ? | y |
+| Tracking speed | SDK `aiSetTrackingModeR` | standard / headroom / motion | y (AI status) | ? | y |
+| Gestures: select, zoom, dynamic zoom, mirrored | SDK `aiSetGestureCtrlIndividualR` 0..3 | on/off | y | ? | y |
+| Gesture zoom factor | none for Tiny 2 | read only, 2.0x | y | - | read |
+| Hand side | none for Tiny 2 | read only | y | - | read |
+| Zone tracking | SDK `aiSetZoneTrackStateR` | on/off | y | ? | y |
+| Zone edges | SDK `aiSetLimitedZoneTrack*R` | yaw -120..120°, pitch -90..90° | y (slow, on connect) | ? | y |
+| Zone auto-select | SDK | on/off | y | ? | y |
+| Voice commands (7) | SDK `cameraSetAudioCtrlStateU` | on/off each | y | ? | y |
+| Voice language | same | Chinese / English | y (~1-2 s) | ? | y |
+| Voice zoom level | same | 0..100 % | y | ? | y |
+| Reverse pan direction | SDK `aiSetGimbalYawDirReverseR` | on/off | y | ? | y |
+| Gimbal speed + stop | SDK `aiSetGimbalSpeedCtrlR`, `aiSetGimbalStop` | ±60 °/s, dead-man 600 ms | position | - | y |
+| Camera presets (3 slots) | SDK `ai*GimbalPreset*R` | save, rename, go, delete | y | designed to | y |
+| Start position | SDK `ai*GimbalBootPosR` | set, go, reset | y | designed to | y (reset not run) |
+| Tracking at power-on | SDK `cameraSetBootModeU` | tracking modes | y | yes | y |
+| Sleep when idle | SDK `cameraSetSuspendTimeU` | 0..32767 s | y | ? | y |
+| Microphone while asleep | SDK | on/off | y | ? | y |
+| Microphone auto gain | SDK | on/off | y | ? | y |
+| Picture while asleep, mirrored | SDK `cameraSetResourceActionU` 0 / 2 | index, on/off | y | ? | y |
+| Noise cancellation, status light, orientation, frame rate | no Tiny 2 setter | read only | y | - | read |
+| Field of view | SDK `cameraSetFovU` | 86 / 78 / 65 | as zoom (see above) | ? | y |
+
+Not driven: firmware update, factory reset, virtual camera, gamepad, device
+name (Tail Air only), anti-flicker "auto" (refused), the limited-zone on/off
+state (its getter fails with -1 on this firmware), the red/blue balance
+controls (inactive on the node), V4L2 pan/tilt/zoom (the SDK drives those).
+
+## API for the UI
+
+Everything is on `CameraClient` (UI thread, never blocks) unless noted.
+Values come back through `stateChanged()`; nothing is written on connect.
+
+Settings (all of the matrix above, one generic API; `Control` and the table
+in `Controls.h`):
+
+* `ControlSpec controlSpec(Control)`: key, label, unit, group, kind
+  (Toggle/Range/Choice), choices, default range, writable, persists.
+  `controlsInGroup(ControlGroup::Image|Ai|Gimbal|Device)`, `allControls()`,
+  `controlFromKey()`, `controlGroupLabel()`, `controlValueLabel(c, v)`,
+  `governingControl(c)` (the automatic mode a setting depends on),
+  `controlMinIntervalMs(c)`.
+* `controlCaps(c)` → `ControlCaps{supported, readable, writable, min, max,
+  step, def}` as the camera reports them; `isSupported(c)`, `isWritable(c)`,
+  `canSetControl(c)` (connected, answering, writable).
+* `controlValue(c)` (shown: pending value while one is in flight),
+  `deviceControlValue(c)` (what the camera reports), `isPending(c)`,
+  `controlTakesEffect(c)` (false while its automatic mode is on).
+* `setControl(c, value)`: clamped, snapped to the step, coalesced per
+  setting. Signals: `controlConfirmed(c, value)`, `controlFailed(c,
+  FailureKind, text)` with kind Error, Refused (the camera kept its value),
+  Unsupported, Inactive (its automatic mode is on) or NotReady.
+* State: `CameraState::caps`, `CameraState::controls` (optional per setting).
+
+Gimbal:
+
+* `setGimbalSpeed(yawDegPerS, pitchDegPerS)` (±60; renewed every 250 ms
+  while held, the worker stops the camera 600 ms after the last renewal and
+  at 55° down), `stopGimbal()`, `isGimbalMoving()`, signal
+  `gimbalSpeedStopped(bool atLimit)`. Turns tracking off first, like aim.
+
+Camera presets (the camera's own three slots; `kCameraPresetSlots`,
+`kCameraPresetNameMax` = 63 UTF-8 bytes):
+
+* `cameraPresets()` → `QList<CameraPreset{id, name, position{yaw, pitch,
+  zoom}}>`, `cameraPresetsKnown()`, `freeCameraPresetSlot()` (-1 if full).
+* `saveCameraPreset(slot, name)` (current view), `renameCameraPreset(slot,
+  name)`, `deleteCameraPreset(slot)`, `gotoCameraPreset(slot)` (turns
+  tracking off first). Pending through `isPending(FieldPresets)`.
+
+Start position:
+
+* `bootPosition()` → `optional<GimbalPosition>`, `setBootPositionHere()`,
+  `setBootPosition(GimbalPosition)`, `gotoBootPosition()`,
+  `resetBootPosition()`. Pending through `isPending(FieldBootPosition)`.
+
+Other:
+
+* `Field` gains `FieldPresets`, `FieldBootPosition`. Signal `fieldFailed(Field,
+  FailureKind, text)` for every field (mode, zoom, FOV, aim, run, auto-zoom,
+  presets, start position), alongside the existing `message()`.
+* `canControl()` is false while the camera is not answering, and requests
+  made then are not sent.
+* `setFov()` shows the zoom the camera will report (`zoomForFov()`), pending.
+* `DeviceInfo::name` (the camera's name, e.g. `OBSBOT_XXXXXXXXXXXXXX`).
+* `app::InstanceChannel`, `app::raiseWindow()`, `app::preferSoftwareVideo()`
+  (`src/app/AppSupport.h`).
+
+Not done for the UI: no widgets use any of this yet.
